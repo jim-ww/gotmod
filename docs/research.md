@@ -33,6 +33,15 @@ Body: packed, unaligned, mostly plaintext.
 - item/cosmetic unlock lists by name (`HalfMask*`, `Helm*`, `*NGPlus01`...), skill names (`StoneStance`, `HeavyKunai`...), collectible counters (`HealthPiece`, `SamuraiPoint`...).
 - high-entropy block near the end, probably the thumbnail.
 - hash function: unknown (not FNV/CRC/MD5 of the plain name).
+- `0xBADBAD13 ^ x` u32 sync markers (writer `0x14080cdf0`).
+- NG+ flag: byte right before the first double marker `13addbba13addbba`. 1 in every save of the real NG+ run (0424+), 0 in all first-playthrough and Cheat Engine saves. The very first prologue save (`manual_0000` 2024) has no such anchor.
+- record count at 0x198 (0x430-byte records): 1 fresh, 2 NG+ and Cheat Engine, 4 late game.
+
+Exe (GhostOfTsushima.exe, unpacked PE32+):
+- save writer `0x14052a2f0` (starts at file offset 0x0c, ends with DEADFEED), loader around `0x140522700`.
+- writer primitives: `e210` u8, `e770` u32, `e7c0`/`e300` u64, `e230` f32, `e0a0` raw bytes, `e840` length-prefixed string, `ea80` u32 or u8 by stream flag.
+- archetype string hash `0x1404e1000`: lowercase, `h = h*101 + c`, "nil" -> -1.
+- script descriptors store name + precomputed u64 hash (e.g. `NEW_GAME_PLUS_ACTIVE` = 0x5af31c9564ece40d); `gotmod`'s `cmd/xref -pairs` extracts them.
 
 Reference saves (2024 "final boss fight" zip):
 - `manual_0003`: early first playthrough.
