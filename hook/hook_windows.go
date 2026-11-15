@@ -41,6 +41,7 @@ func init() {
 		return
 	}
 	go func() {
-		logf("loaded into %s, proxy_ok=%v", exe, C.proxy_ok() != 0)
+		logf("loaded into %s, proxy_ok=%v, base=%x", exe, C.proxy_ok() != 0, exeBase())
+		camFind()
 	}()
 }
