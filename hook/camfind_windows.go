@@ -24,7 +24,7 @@ const (
 // Keys are polled on their own goroutine so presses during a scan queue up.
 func camFind() {
 	keys := make(chan int, 8)
-	go pollKeys(keys, vkF7, vkF8, vkF9)
+	go pollKeys(keys, vkF7, vkF8, vkF9, vkF10)
 	var snap []rot
 	var turned [][9]int16
 	var turnedOK []bool
@@ -41,6 +41,8 @@ func camFind() {
 			}
 			turned, turnedOK = rereadRotations(snap)
 			logf("F8: recorded, turn the camera back and press F9")
+		case vkF10:
+			runProbe()
 		case vkF9:
 			if turned == nil {
 				logf("F9: press F7 and F8 first")
@@ -115,22 +117,8 @@ func analyze(snap []rot, turned [][9]int16, turnedOK []bool) {
 			}
 		}
 	}
-	base := uint64(exeBase())
 	for round := 0; round*4 < len(watch); round++ {
-		addrs := watch[round*4 : min(len(watch), round*4+4)]
-		logf("watch round %d: arming %x", round, addrs)
-		takeHits()
-		n := watchWrites(addrs)
-		time.Sleep(1500 * time.Millisecond)
-		clearWatches()
-		time.Sleep(100 * time.Millisecond)
-		disarm()
-		hits := takeHits()
-		sort.Slice(hits, func(i, j int) bool { return hits[i].hits > hits[j].hits })
-		logf("watch round %d: %d threads armed, %d writers", round, n, len(hits))
-		for _, h := range hits[:min(len(hits), 12)] {
-			logf("    writer %s hits=%d slot=%d", exeRel(h.rip, base), h.hits, h.slot)
-		}
+		watchAndLog(watch[round*4:min(len(watch), round*4+4)], 1500*time.Millisecond)
 	}
 	logf("F9: done")
 }
