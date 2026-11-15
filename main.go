@@ -1,0 +1,116 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage:
+  gottools info <archive>...
+  gottools list <archive>
+  gottools extract <archive> <outdir> [substring]`)
+	os.Exit(2)
+}
+
+func main() {
+	if len(os.Args) < 3 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "info":
+		for _, p := range os.Args[2:] {
+			if err = info(p); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", p, err)
+			}
+		}
+		err = nil
+	case "list":
+		err = list(os.Args[2])
+	case "extract":
+		if len(os.Args) < 4 {
+			usage()
+		}
+		filter := ""
+		if len(os.Args) > 4 {
+			filter = os.Args[4]
+		}
+		err = extract(os.Args[2], os.Args[3], filter)
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func open(path string) (*archive, *psarc, error) {
+	a, err := openArchive(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := readPSARC(a)
+	if err != nil {
+		a.Close()
+		return nil, nil, err
+	}
+	return a, p, nil
+}
+
+func info(path string) error {
+	a, p, err := open(path)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	wrap := "raw"
+	if a.chunks != nil {
+		wrap = fmt.Sprintf("dsar(%d chunks)", len(a.chunks))
+	}
+	fmt.Printf("%s: %s psarc comp=%s block=%d flags=%#x entries=%d size=%d\n",
+		filepath.Base(path), wrap, p.Comp, p.BlockSize, p.Flags, len(p.Entries), a.size)
+	return nil
+}
+
+func list(path string) error {
+	a, p, err := open(path)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	for _, e := range p.Entries[1:] {
+		fmt.Printf("%12d  %s\n", e.USize, e.Name)
+	}
+	return nil
+}
+
+func extract(path, out, filter string) error {
+	a, p, err := open(path)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	for i, e := range p.Entries {
+		if i == 0 || !strings.Contains(e.Name, filter) {
+			continue
+		}
+		name := filepath.Clean("/" + e.Name) // keep paths inside out
+		dst := filepath.Join(out, name)
+		data, err := p.Read(i)
+		if err != nil {
+			return fmt.Errorf("%s: %w", e.Name, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return err
+		}
+		fmt.Println(dst)
+	}
+	return nil
+}
