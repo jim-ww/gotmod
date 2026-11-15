@@ -13,7 +13,9 @@ func usage() {
   gotmod list <archive>
   gotmod extract <archive> <outdir> [substring]
   gotmod save-info <file.sav>...
-  gotmod save-ngplus <in.sav> <out.sav> on|off`)
+  gotmod save-ngplus <in.sav> <out.sav> on|off
+  gotmod hook-install <version.dll> <gamedir>
+  gotmod hook-uninstall <gamedir>`)
 	os.Exit(2)
 }
 
@@ -41,6 +43,13 @@ func main() {
 			usage()
 		}
 		err = saveNGPlus(os.Args[2], os.Args[3], os.Args[4] == "on")
+	case "hook-install":
+		if len(os.Args) != 4 {
+			usage()
+		}
+		err = hookInstall(os.Args[2], os.Args[3])
+	case "hook-uninstall":
+		err = hookUninstall(os.Args[2])
 	case "list":
 		err = list(os.Args[2])
 	case "extract":
