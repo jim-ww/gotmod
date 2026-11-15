@@ -12,6 +12,7 @@ var (
 	procReadProcessMemory = kernel32.NewProc("ReadProcessMemory")
 	procGetModuleHandleW  = kernel32.NewProc("GetModuleHandleW")
 	procGetAsyncKeyState  = user32.NewProc("GetAsyncKeyState")
+	procMessageBeep       = user32.NewProc("MessageBeep")
 )
 
 const (
@@ -73,3 +74,5 @@ func keyDown(vk int) bool {
 	r, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
 	return r&0x8000 != 0
 }
+
+func beep() { procMessageBeep.Call(0xffffffff) }

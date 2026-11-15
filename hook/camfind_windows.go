@@ -13,31 +13,43 @@ const (
 )
 
 // camFind runs the camera finder: F7 snapshots rotations, F8 compares and
-// watches the best candidates for writes.
+// watches the best candidates for writes. Keys are polled on their own
+// goroutine so presses during a long scan are queued, not lost.
 func camFind() {
+	keys := make(chan int, 8)
+	go pollKeys(keys, vkF7, vkF8)
 	var snap []rot
-	prev := map[int]bool{}
-	for {
-		time.Sleep(50 * time.Millisecond)
-		for _, k := range []int{vkF7, vkF8} {
-			down := keyDown(k)
-			pressed := down && !prev[k]
-			prev[k] = down
-			if !pressed {
+	for k := range keys {
+		switch k {
+		case vkF7:
+			logf("F7: snapshot")
+			snap = scanRotations()
+			beep()
+		case vkF8:
+			if snap == nil {
+				logf("F8: press F7 first")
 				continue
 			}
-			switch k {
-			case vkF7:
-				logf("F7: snapshot")
-				snap = scanRotations()
-			case vkF8:
-				if snap == nil {
-					logf("F8: press F7 first")
-					continue
+			analyze(snap)
+			snap = nil
+			beep()
+		}
+	}
+}
+
+func pollKeys(out chan<- int, vks ...int) {
+	prev := map[int]bool{}
+	for {
+		time.Sleep(30 * time.Millisecond)
+		for _, k := range vks {
+			down := keyDown(k)
+			if down && !prev[k] {
+				select {
+				case out <- k:
+				default:
 				}
-				analyze(snap)
-				snap = nil
 			}
+			prev[k] = down
 		}
 	}
 }

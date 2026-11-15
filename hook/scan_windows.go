@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"time"
+	"unsafe"
 )
 
 // rot is a candidate 3x3 rotation found in game memory. Rows are 3 floats
@@ -79,27 +80,33 @@ func scanRotations() []rot {
 	start := time.Now()
 	regs := writableRegions()
 	var total uintptr
+	var readTime time.Duration
 	out := make([]rot, 0, 1<<16)
-	const chunk = 4 << 20
+	const chunk = 16 << 20
 	buf := make([]byte, chunk+64)
 	for _, r := range regs {
 		total += r.size
 		for off := uintptr(0); off < r.size; off += chunk {
 			n := min(uintptr(chunk+64), r.size-off)
 			b := buf[:n]
-			if !readMem(r.base+off, b) {
+			t := time.Now()
+			ok := readMem(r.base+off, b)
+			readTime += time.Since(t)
+			if !ok {
 				continue
 			}
-			limit := int(min(uintptr(chunk), n))
-			for i := 0; i+12 <= limit; i += 4 {
-				x := f32(b, i)
-				if !(x >= -1.001 && x <= 1.001) || x == 0 {
+			words := unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
+			limit := int(min(uintptr(chunk), n)) / 4
+			for i := 0; i+3 <= limit; i++ {
+				// cheap filter: nonzero float with |x| <= ~1 (exponent <= 127)
+				w := words[i] & 0x7fffffff
+				if w == 0 || w > 0x3f8020c5 {
 					continue
 				}
 				for _, s := range [2]int{16, 12} {
-					if m, ok := matrixAt(b, i, s); ok {
+					if m, ok := matrixAt(b, i*4, s); ok {
 						if len(out) < maxCandidates {
-							out = append(out, rot{r.base + off + uintptr(i), uint8(s), pack(m)})
+							out = append(out, rot{r.base + off + uintptr(i*4), uint8(s), pack(m)})
 						}
 						break
 					}
@@ -107,7 +114,7 @@ func scanRotations() []rot {
 			}
 		}
 	}
-	logf("scan: %d regions, %d MiB, %d rotations in %v", len(regs), total>>20, len(out), time.Since(start).Round(time.Millisecond))
+	logf("scan: %d regions, %d MiB, %d rotations in %v (read %v)", len(regs), total>>20, len(out), time.Since(start).Round(time.Millisecond), readTime.Round(time.Millisecond))
 	return out
 }
 
