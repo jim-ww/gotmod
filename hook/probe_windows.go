@@ -19,6 +19,8 @@ import (
 //	dump <expr> <len>          log hex and floats
 //	watch <expr> [expr...]     log instructions writing these (max 4)
 //	callers <fn> [rcx=<expr>]  log return addresses of calls to fn
+//	patch <expr> <old hex> <new hex>  replace code bytes if they match old
+//	unpatch                    restore all patched bytes
 //	wait <ms>
 //
 // expr: exe+<hex rva> | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
@@ -101,6 +103,31 @@ func probeLine(line string) error {
 		for _, h := range hits[:min(len(hits), 16)] {
 			logf("    caller %s hits=%d", exeRel(h.rip, base), h.hits)
 		}
+	case "patch":
+		if len(fs) != 4 {
+			return fmt.Errorf("usage: patch <expr> <old hex> <new hex>")
+		}
+		addr, err := evalExpr(fs[1])
+		if err != nil {
+			return err
+		}
+		old, err := parseHex(fs[2])
+		if err != nil {
+			return err
+		}
+		repl, err := parseHex(fs[3])
+		if err != nil {
+			return err
+		}
+		if err := applyPatch(addr, old, repl); err != nil {
+			return err
+		}
+		logf("  patched %d bytes at %s", len(repl), exeRel(addr, uint64(exeBase())))
+	case "unpatch":
+		if err := unpatchAll(); err != nil {
+			return err
+		}
+		logf("  restored all patches")
 	case "wait":
 		ms, err := strconv.Atoi(fs[1])
 		if err != nil {
