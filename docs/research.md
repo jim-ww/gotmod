@@ -24,7 +24,7 @@ Header (LE):
 |---|---|---|
 | 0x00 | 334 | format version (same in 2024 and 2025 saves) |
 | 0x04 | u32 | file size |
-| 0x08 | u32 | unknown, close to byte sum but not equal; possibly checksum |
+| 0x08 | u32 | checksum: `version + filesize + sum(bytes[12:])` (u32 wrap). Verified on 1621 saves. No key or signature. |
 | 0x0c | 49 | count of u64 hashes that follow (0x10..0x198) |
 
 Body: packed, unaligned, mostly plaintext.
@@ -44,7 +44,7 @@ Reference saves (2024 "final boss fight" zip):
 ### 1. NG+ benefits with zero map progress
 - Full save parser that round-trips byte-identical.
 - Diff end-of-game (0423) -> NG+ start (0424), and NG+ start vs early normal save (0003): isolates NG+ flags vs carried-over state vs world reset.
-- Find out what the 0x08 field is (edit one byte, test load in game).
+- Re-sign edited saves with `save.Fix`. Still confirm in game that a re-signed edit loads.
 - Then either patch flags into a fresh save, or reset world state in an NG+ save.
 
 ### 2. Gear levels (tanto, katana, bow...)
