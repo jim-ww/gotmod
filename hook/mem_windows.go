@@ -10,6 +10,7 @@ var (
 	user32                = syscall.NewLazyDLL("user32.dll")
 	procVirtualQuery      = kernel32.NewProc("VirtualQuery")
 	procReadProcessMemory = kernel32.NewProc("ReadProcessMemory")
+	procWriteProcMemory   = kernel32.NewProc("WriteProcessMemory")
 	procGetModuleHandleW  = kernel32.NewProc("GetModuleHandleW")
 	procGetAsyncKeyState  = user32.NewProc("GetAsyncKeyState")
 	procMessageBeep       = user32.NewProc("MessageBeep")
@@ -76,3 +77,14 @@ func keyDown(vk int) bool {
 }
 
 func beep() { procMessageBeep.Call(0xffffffff) }
+
+// writeData writes game data memory without risking an access violation.
+func writeData(addr uint64, b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	var n uintptr
+	cur, _ := syscall.GetCurrentProcess()
+	r, _, _ := procWriteProcMemory.Call(uintptr(cur), uintptr(addr), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), uintptr(unsafe.Pointer(&n)))
+	return r != 0 && n == uintptr(len(b))
+}
