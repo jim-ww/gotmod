@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gotmod/mod"
 )
 
 func usage() {
@@ -15,7 +17,10 @@ func usage() {
   gotmod save-info <file.sav>...
   gotmod save-ngplus <in.sav> <out.sav> on|off
   gotmod hook-install <version.dll> <gamedir>
-  gotmod hook-uninstall <gamedir>`)
+  gotmod hook-uninstall <gamedir>
+  gotmod mod-apply <moddir> <gamedir>
+  gotmod mod-remove <name> <gamedir>
+  gotmod mod-list <gamedir>`)
 	os.Exit(2)
 }
 
@@ -43,6 +48,27 @@ func main() {
 			usage()
 		}
 		err = saveNGPlus(os.Args[2], os.Args[3], os.Args[4] == "on")
+	case "mod-apply":
+		if len(os.Args) != 4 {
+			usage()
+		}
+		if err = mod.Apply(os.Args[2], os.Args[3]); err == nil {
+			fmt.Println("applied", os.Args[2])
+		}
+	case "mod-remove":
+		if len(os.Args) != 4 {
+			usage()
+		}
+		if err = mod.Remove(os.Args[2], os.Args[3]); err == nil {
+			fmt.Println("removed", os.Args[2])
+		}
+	case "mod-list":
+		var ms []mod.Manifest
+		if ms, err = mod.Applied(os.Args[2]); err == nil {
+			for _, m := range ms {
+				fmt.Printf("%s applied=%v files=%d\n", m.Mod, m.Applied, len(m.Files))
+			}
+		}
 	case "hook-install":
 		if len(os.Args) != 4 {
 			usage()
