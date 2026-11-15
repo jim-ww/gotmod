@@ -4,6 +4,7 @@ package main
 int hwbp_apply(const unsigned long long *addrs, int n);
 int hwbp_take(unsigned long long *rips, int *hits, int *idxs, int max);
 void hwbp_disarm(void);
+int hwbp_apply_kinds(const unsigned long long *addrs, const int *exec, int n, unsigned long long filter);
 */
 import "C"
 
@@ -43,4 +44,12 @@ func takeHits() []bpHit {
 		out[i] = bpHit{uint64(rips[i]), int(hits[i]), int(idxs[i])}
 	}
 	return out
+}
+
+// watchCalls sets an execute breakpoint on fn and records return
+// addresses of calls whose rcx equals rcx (any when 0).
+func watchCalls(fn, rcx uint64) int {
+	a := []C.ulonglong{C.ulonglong(fn)}
+	k := []C.int{1}
+	return int(C.hwbp_apply_kinds(&a[0], &k[0], 1, C.ulonglong(rcx)))
 }

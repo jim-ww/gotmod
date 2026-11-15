@@ -18,6 +18,7 @@ import (
 //
 //	dump <expr> <len>          log hex and floats
 //	watch <expr> [expr...]     log instructions writing these (max 4)
+//	callers <fn> [rcx=<expr>]  log return addresses of calls to fn
 //	wait <ms>
 //
 // expr: exe+<hex rva> | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
@@ -76,6 +77,30 @@ func probeLine(line string) error {
 			addrs = append(addrs, a)
 		}
 		watchAndLog(addrs, 1500*time.Millisecond)
+	case "callers":
+		fn, err := evalExpr(fs[1])
+		if err != nil {
+			return err
+		}
+		var rcx uint64
+		if len(fs) > 2 {
+			if rcx, err = evalExpr(strings.TrimPrefix(fs[2], "rcx=")); err != nil {
+				return err
+			}
+		}
+		base := uint64(exeBase())
+		takeHits()
+		n := watchCalls(fn, rcx)
+		time.Sleep(1500 * time.Millisecond)
+		clearWatches()
+		time.Sleep(100 * time.Millisecond)
+		disarm()
+		hits := takeHits()
+		sort.Slice(hits, func(i, j int) bool { return hits[i].hits > hits[j].hits })
+		logf("  calls to %s rcx=%x on %d threads: %d callers", exeRel(fn, base), rcx, n, len(hits))
+		for _, h := range hits[:min(len(hits), 16)] {
+			logf("    caller %s hits=%d", exeRel(h.rip, base), h.hits)
+		}
 	case "wait":
 		ms, err := strconv.Atoi(fs[1])
 		if err != nil {
