@@ -156,3 +156,27 @@ func compareRotations(cands []rot, lo, hi float64) []moved {
 	}
 	return out
 }
+
+// rereadRotations returns the current packed rotation of each candidate,
+// with ok=false where it is no longer a rotation.
+func rereadRotations(cands []rot) (now [][9]int16, ok []bool) {
+	now = make([][9]int16, len(cands))
+	ok = make([]bool, len(cands))
+	buf := make([]byte, 64)
+	for i, c := range cands {
+		if !readMem(c.addr, buf) {
+			continue
+		}
+		if m, good := matrixAt(buf, 0, int(c.stride)); good {
+			now[i], ok[i] = pack(m), true
+		}
+	}
+	return now, ok
+}
+
+func unpack(p [9]int16) (m [9]float32) {
+	for i, v := range p {
+		m[i] = float32(v) / 32767
+	}
+	return m
+}

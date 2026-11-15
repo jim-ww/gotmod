@@ -11,29 +11,43 @@ import (
 const (
 	vkF7 = 0x76
 	vkF8 = 0x77
+	vkF9 = 0x78
 )
 
-// camFind runs the camera finder: F7 snapshots rotations, F8 compares and
-// watches the best candidates for writes. Keys are polled on their own
-// goroutine so presses during a long scan are queued, not lost.
+// camFind runs the camera finder:
+//
+//	F7  snapshot all rotations (camera in position A)
+//	F8  record them again (camera turned ~90 degrees)
+//	F9  keep rotations that turned at F8 and came back by F9 (camera back
+//	    at A), then watch their writers with hardware breakpoints
+//
+// Keys are polled on their own goroutine so presses during a scan queue up.
 func camFind() {
 	keys := make(chan int, 8)
-	go pollKeys(keys, vkF7, vkF8)
+	go pollKeys(keys, vkF7, vkF8, vkF9)
 	var snap []rot
+	var turned [][9]int16
+	var turnedOK []bool
 	for k := range keys {
 		switch k {
 		case vkF7:
 			logf("F7: snapshot")
-			snap = scanRotations()
-			beep()
+			snap, turned = scanRotations(), nil
+			logf("F7: ready, turn the camera and press F8")
 		case vkF8:
 			if snap == nil {
 				logf("F8: press F7 first")
 				continue
 			}
-			analyze(snap)
-			snap = nil
-			beep()
+			turned, turnedOK = rereadRotations(snap)
+			logf("F8: recorded, turn the camera back and press F9")
+		case vkF9:
+			if turned == nil {
+				logf("F9: press F7 and F8 first")
+				continue
+			}
+			analyze(snap, turned, turnedOK)
+			snap, turned = nil, nil
 		}
 	}
 }
@@ -55,11 +69,29 @@ func pollKeys(out chan<- int, vks ...int) {
 	}
 }
 
-func analyze(snap []rot) {
-	mv := compareRotations(snap, 20, 160)
-	logf("F8: %d of %d rotations turned 20..160 degrees", len(mv), len(snap))
-	// The camera and its copies turned by exactly the same angle; group by
-	// angle rounded to 0.05 degrees and report the biggest groups.
+func analyze(snap []rot, turned [][9]int16, turnedOK []bool) {
+	back, backOK := rereadRotations(snap)
+	var mv []moved
+	buf := make([]byte, 64)
+	for i, c := range snap {
+		if !turnedOK[i] || !backOK[i] {
+			continue
+		}
+		away := angleBetween(c.m, unpack(turned[i]))
+		ret := angleBetween(c.m, unpack(back[i]))
+		if away < 30 || away > 150 || ret > 15 {
+			continue
+		}
+		m := moved{rot: c, angle: away}
+		if readMem(c.addr, buf) {
+			for k := range 16 {
+				m.now[k] = f32(buf, k*4)
+			}
+		}
+		mv = append(mv, m)
+	}
+	logf("F9: %d of %d rotations turned 30..150 degrees and came back", len(mv), len(snap))
+	// the camera and its copies turned by the same angle: group them
 	groups := map[int][]moved{}
 	for _, m := range mv {
 		k := int(math.Round(m.angle * 20))
@@ -77,7 +109,7 @@ func analyze(snap []rot) {
 		for _, m := range g[:min(len(g), 6)] {
 			logf("    %x stride=%d %s", m.addr, m.stride, floats(m.now[:]))
 		}
-		if gi < 4 {
+		if gi < 6 {
 			for _, m := range g[:min(len(g), 2)] {
 				watch = append(watch, uint64(m.addr))
 			}
@@ -100,7 +132,7 @@ func analyze(snap []rot) {
 			logf("    writer %s hits=%d slot=%d", exeRel(h.rip, base), h.hits, h.slot)
 		}
 	}
-	logf("F8: done")
+	logf("F9: done")
 }
 
 func exeRel(rip, base uint64) string {
