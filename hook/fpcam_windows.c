@@ -22,8 +22,10 @@ static int safe_read(DWORD64 addr, void *out, SIZE_T n) {
 void fp_set_transform(char *ent, const float *m) {
 	float t[16];
 	memcpy(t, m, sizeof t);
-	DWORD64 cam = 0;
-	if (fp_enabled && safe_read(cam_global, &cam, 8) && (char *)cam == ent) {
+	// cam_global is in the exe image and always mapped: read it directly,
+	// this runs for every entity transform update
+	DWORD64 cam = fp_enabled ? *(volatile DWORD64 *)cam_global : 0;
+	if (cam && (char *)cam == ent) {
 		DWORD64 tgt = 0, bones = 0;
 		float h[3];
 		if (!safe_read(cam + 0x820, &tgt, 8) || !tgt)
