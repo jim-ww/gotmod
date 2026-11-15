@@ -98,9 +98,15 @@ func scanRotations() []rot {
 			words := unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
 			limit := int(min(uintptr(chunk), n)) / 4
 			for i := 0; i+3 <= limit; i++ {
-				// cheap filter: nonzero float with |x| <= ~1 (exponent <= 127)
+				// cheap filters: 1e-4 <= |x| <= 1.001, then row 0 has unit length
 				w := words[i] & 0x7fffffff
-				if w == 0 || w > 0x3f8020c5 {
+				if w < 0x38d1b717 || w > 0x3f8020c5 {
+					continue
+				}
+				x := math.Float32frombits(words[i])
+				y := math.Float32frombits(words[i+1])
+				z := math.Float32frombits(words[i+2])
+				if n := x*x + y*y + z*z; n < 0.998 || n > 1.002 {
 					continue
 				}
 				for _, s := range [2]int{16, 12} {

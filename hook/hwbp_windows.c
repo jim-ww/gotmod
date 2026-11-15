@@ -13,6 +13,7 @@ typedef struct {
 
 static hit table[SLOTS];
 static PVOID veh;
+static volatile LONG armed;
 
 static void record(DWORD64 rip, int idx) {
 	unsigned h = (unsigned)((rip >> 2) ^ (rip >> 13)) % SLOTS;
@@ -32,9 +33,16 @@ static LONG CALLBACK on_exception(PEXCEPTION_POINTERS e) {
 	if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP)
 		return EXCEPTION_CONTINUE_SEARCH;
 	DWORD64 dr6 = e->ContextRecord->Dr6;
-	if ((dr6 & 0xf) == 0)
+	int idx;
+	if (dr6 & 0xf) {
+		idx = (dr6 & 1) ? 0 : (dr6 & 2) ? 1 : (dr6 & 4) ? 2 : 3;
+	} else if (armed && !(e->ContextRecord->EFlags & 0x100)) {
+		// Wine may not fill Dr6; a single-step without the trap flag while
+		// our breakpoints are armed is still ours.
+		idx = -1;
+	} else {
 		return EXCEPTION_CONTINUE_SEARCH;
-	int idx = (dr6 & 1) ? 0 : (dr6 & 2) ? 1 : (dr6 & 4) ? 2 : 3;
+	}
 	record(e->ContextRecord->Rip, idx);
 	e->ContextRecord->Dr6 = 0;
 	return EXCEPTION_CONTINUE_EXECUTION;
@@ -45,6 +53,8 @@ static LONG CALLBACK on_exception(PEXCEPTION_POINTERS e) {
 int hwbp_apply(const unsigned long long *addrs, int n) {
 	if (!veh)
 		veh = AddVectoredExceptionHandler(1, on_exception);
+	if (n > 0)
+		armed = 1;
 	DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
 	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 	if (snap == INVALID_HANDLE_VALUE)
@@ -83,6 +93,10 @@ int hwbp_apply(const unsigned long long *addrs, int n) {
 	CloseHandle(snap);
 	return count;
 }
+
+// hwbp_disarm stops claiming Dr6-less single-steps; call it a little after
+// clearing so in-flight traps are still handled.
+void hwbp_disarm(void) { armed = 0; }
 
 // hwbp_take copies and resets recorded hits; returns the number copied.
 int hwbp_take(unsigned long long *rips, int *hits, int *idxs, int max) {

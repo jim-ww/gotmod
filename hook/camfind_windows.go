@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -55,26 +56,46 @@ func pollKeys(out chan<- int, vks ...int) {
 }
 
 func analyze(snap []rot) {
-	mv := compareRotations(snap, 30, 150)
-	logf("F8: %d of %d rotations turned 30..150 degrees", len(mv), len(snap))
-	// group by angle: the camera and its copies all turned by the same amount
-	sort.Slice(mv, func(i, j int) bool { return mv[i].angle < mv[j].angle })
-	for i, m := range mv[:min(len(mv), 200)] {
-		logf("  #%d %x stride=%d angle=%.1f %s", i, m.addr, m.stride, m.angle, floats(m.now[:]))
+	mv := compareRotations(snap, 20, 160)
+	logf("F8: %d of %d rotations turned 20..160 degrees", len(mv), len(snap))
+	// The camera and its copies turned by exactly the same angle; group by
+	// angle rounded to 0.05 degrees and report the biggest groups.
+	groups := map[int][]moved{}
+	for _, m := range mv {
+		k := int(math.Round(m.angle * 20))
+		groups[k] = append(groups[k], m)
+	}
+	keys := make([]int, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(groups[keys[i]]) > len(groups[keys[j]]) })
+	var watch []uint64
+	for gi, k := range keys[:min(len(keys), 15)] {
+		g := groups[k]
+		logf("group %d: angle=%.2f count=%d", gi, float64(k)/20, len(g))
+		for _, m := range g[:min(len(g), 6)] {
+			logf("    %x stride=%d %s", m.addr, m.stride, floats(m.now[:]))
+		}
+		if gi < 4 {
+			for _, m := range g[:min(len(g), 2)] {
+				watch = append(watch, uint64(m.addr))
+			}
+		}
 	}
 	base := uint64(exeBase())
-	for round := 0; round*4 < min(len(mv), 32); round++ {
-		var addrs []uint64
-		for _, m := range mv[round*4 : min(len(mv), round*4+4)] {
-			addrs = append(addrs, uint64(m.addr))
-		}
+	for round := 0; round*4 < len(watch); round++ {
+		addrs := watch[round*4 : min(len(watch), round*4+4)]
+		logf("watch round %d: arming %x", round, addrs)
 		takeHits()
 		n := watchWrites(addrs)
 		time.Sleep(1500 * time.Millisecond)
 		clearWatches()
+		time.Sleep(100 * time.Millisecond)
+		disarm()
 		hits := takeHits()
 		sort.Slice(hits, func(i, j int) bool { return hits[i].hits > hits[j].hits })
-		logf("watch round %d on %d threads: %x", round, n, addrs)
+		logf("watch round %d: %d threads armed, %d writers", round, n, len(hits))
 		for _, h := range hits[:min(len(hits), 12)] {
 			logf("    writer %s hits=%d slot=%d", exeRel(h.rip, base), h.hits, h.slot)
 		}

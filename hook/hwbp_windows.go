@@ -3,6 +3,7 @@ package main
 /*
 int hwbp_apply(const unsigned long long *addrs, int n);
 int hwbp_take(unsigned long long *rips, int *hits, int *idxs, int max);
+void hwbp_disarm(void);
 */
 import "C"
 
@@ -28,6 +29,8 @@ func watchWrites(addrs []uint64) int {
 }
 
 func clearWatches() { C.hwbp_apply(nil, 0) }
+
+func disarm() { C.hwbp_disarm() }
 
 func takeHits() []bpHit {
 	const max = 1024
