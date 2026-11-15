@@ -9,9 +9,11 @@ import (
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  gottools info <archive>...
-  gottools list <archive>
-  gottools extract <archive> <outdir> [substring]`)
+  gotmod info <archive>...
+  gotmod list <archive>
+  gotmod extract <archive> <outdir> [substring]
+  gotmod save-info <file.sav>...
+  gotmod save-ngplus <in.sav> <out.sav> on|off`)
 	os.Exit(2)
 }
 
@@ -28,6 +30,17 @@ func main() {
 			}
 		}
 		err = nil
+	case "save-info":
+		for _, p := range os.Args[2:] {
+			if err = saveInfo(p); err != nil {
+				break
+			}
+		}
+	case "save-ngplus":
+		if len(os.Args) != 5 || (os.Args[4] != "on" && os.Args[4] != "off") {
+			usage()
+		}
+		err = saveNGPlus(os.Args[2], os.Args[3], os.Args[4] == "on")
 	case "list":
 		err = list(os.Args[2])
 	case "extract":
