@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -30,9 +31,16 @@ func logf(format string, args ...any) {
 	fmt.Fprintf(f, "%s "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
 }
 
+// gameExe is the only process mod code runs in; other processes that
+// import version.dll (e.g. crs-handler.exe) get the plain proxy.
+const gameExe = "ghostoftsushima.exe"
+
 func init() {
+	exe, err := os.Executable()
+	if err != nil || !strings.EqualFold(filepath.Base(exe), gameExe) {
+		return
+	}
 	go func() {
-		exe, _ := os.Executable()
 		logf("loaded into %s, proxy_ok=%v", exe, C.proxy_ok() != 0)
 	}()
 }
