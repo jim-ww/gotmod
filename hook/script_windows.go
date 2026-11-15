@@ -51,6 +51,10 @@ var scriptExports = interp.Exports{
 		"Write":   reflect.ValueOf(writeData),
 		"ExeBase": reflect.ValueOf(func() uint64 { return uint64(exeBase()) }),
 		"Sleep":   reflect.ValueOf(func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }),
+		// FirstPerson(on) installs/removes the camera detour;
+		// FirstPersonConfig(bonesOff, boneIdx, fwdCm, upCm) tunes it live.
+		"FirstPerson":       reflect.ValueOf(firstPerson),
+		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
 	},
 }
 
