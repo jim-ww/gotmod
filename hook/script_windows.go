@@ -55,6 +55,8 @@ var scriptExports = interp.Exports{
 		// FirstPersonConfig(bonesOff, boneIdx, fwdCm, upCm) tunes it live.
 		"FirstPerson":       reflect.ValueOf(firstPerson),
 		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
+		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg): body yaw follows camera.
+		"FirstPersonBody": reflect.ValueOf(firstPersonBody),
 	},
 }
 

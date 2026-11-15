@@ -2,6 +2,7 @@
 // (exe+7ec160). For the camera entity it keeps the rotation and moves the
 // position to the followed character's head bone.
 #include <windows.h>
+#include <math.h>
 #include <string.h>
 
 typedef void (*update_world_fn)(char *ent);
@@ -13,6 +14,13 @@ static int bones_off = 0x278; // character -> world bone matrices
 static int bone_idx = 18;     // head joint
 static float fwd_off = 10;    // cm along camera forward
 static float up_off = 4;      // cm world up
+
+// Shared with the body hook, refreshed once per frame by the camera path.
+static char *volatile player;    // followed character
+static volatile float cam_yaw;   // radians, from the game's camera forward
+static volatile int player_moving;
+static float last_pos[3];
+static LARGE_INTEGER last_t;
 
 static int safe_read(DWORD64 addr, void *out, SIZE_T n) {
 	SIZE_T got = 0;
@@ -33,6 +41,20 @@ void fp_set_transform(char *ent, const float *m) {
 		if (safe_read(tgt + bones_off, &bones, 8) && safe_read(bones + (DWORD64)bone_idx * 0x40 + 0x30, h, sizeof h)) {
 			float dx = h[0] - t[12], dy = h[1] - t[13], dz = h[2] - t[14];
 			// only trust a head within 20 m of where the game put the camera
+			player = (char *)tgt;
+			cam_yaw = atan2f(t[1], t[0]);
+			float p[3];
+			LARGE_INTEGER now, freq;
+			QueryPerformanceCounter(&now);
+			QueryPerformanceFrequency(&freq);
+			if (safe_read(tgt + 0x120, p, sizeof p)) {
+				double dt = (double)(now.QuadPart - last_t.QuadPart) / (double)freq.QuadPart;
+				float mx = p[0] - last_pos[0], my = p[1] - last_pos[1];
+				if (dt > 0 && dt < 0.5)
+					player_moving = (mx * mx + my * my) / (dt * dt) > 40.0 * 40.0; // > 40 cm/s
+				memcpy(last_pos, p, sizeof p);
+				last_t = now;
+			}
 			if (dx * dx + dy * dy + dz * dz < 2000.f * 2000.f) {
 				t[12] = h[0] + t[0] * fwd_off;
 				t[13] = h[1] + t[1] * fwd_off;
@@ -60,3 +82,61 @@ void fp_config(int boff, int idx, float fwd, float up) {
 }
 
 void *fp_entry(void) { return (void *)fp_set_transform; }
+
+// Body yaw follows the camera: the game's SetTargetRotation(entity, quat, r8)
+// (exe+93df50) is detoured here; for the player the yaw is clamped to within
+// idle_max of the camera yaw (move_max while moving).
+typedef void (*set_rot_fn)(char *ent, const float *q, void *r8);
+static set_rot_fn set_rot_orig; // trampoline: relocated prologue + jump back
+static volatile LONG body_enabled;
+static float idle_max = 1.2217f; // 70 degrees
+static float move_max = 0;
+
+static float wrap(float a) {
+	while (a > 3.14159265f)
+		a -= 6.2831853f;
+	while (a < -3.14159265f)
+		a += 6.2831853f;
+	return a;
+}
+
+void fp_set_rotation(char *ent, const float *q, void *r8) {
+	if (body_enabled && fp_enabled && ent == player && fabsf(q[0]) + fabsf(q[1]) < 0.05f) {
+		float body = 2 * atan2f(q[2], q[3]);
+		float lim = player_moving ? move_max : idle_max;
+		float diff = wrap(body - cam_yaw);
+		if (fabsf(diff) > lim) {
+			float yaw = cam_yaw + (diff > 0 ? lim : -lim);
+			float nq[4] = {0, 0, sinf(yaw / 2), cosf(yaw / 2)};
+			set_rot_orig(ent, nq, r8);
+			return;
+		}
+	}
+	set_rot_orig(ent, q, r8);
+}
+
+// fp_body_init builds the trampoline from the original prologue bytes.
+int fp_body_init(unsigned long long target, const unsigned char *prologue, int n) {
+	if (set_rot_orig)
+		return 0;
+	unsigned char *tr = VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	if (!tr)
+		return -1;
+	memcpy(tr, prologue, n);
+	unsigned char jmp[6] = {0xff, 0x25, 0, 0, 0, 0}; // jmp [rip+0]
+	memcpy(tr + n, jmp, 6);
+	unsigned long long back = target + n;
+	memcpy(tr + n + 6, &back, 8);
+	FlushInstructionCache(GetCurrentProcess(), tr, 64);
+	set_rot_orig = (set_rot_fn)tr;
+	return 0;
+}
+
+void fp_body_enable(int on) { InterlockedExchange(&body_enabled, on ? 1 : 0); }
+
+void fp_body_config(float idle_deg, float move_deg) {
+	idle_max = idle_deg * 3.14159265f / 180;
+	move_max = move_deg * 3.14159265f / 180;
+}
+
+void *fp_body_entry(void) { return (void *)fp_set_rotation; }
