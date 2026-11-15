@@ -21,6 +21,9 @@ import (
 //	callers <fn> [rcx=<expr>]  log return addresses of calls to fn
 //	patch <expr> <old hex> <new hex>  replace code bytes if they match old
 //	unpatch                    restore all patched bytes
+//	near <x,y,z|expr> <dz> <radius>   find float vectors near a point (+dz up)
+//	snap <expr> <size> <depth> snapshot a pointer tree
+//	diff [all]                 compare with the last snap (fade-like changes)
 //	wait <ms>
 //
 // expr: exe+<hex rva> | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
@@ -128,6 +131,47 @@ func probeLine(line string) error {
 			return err
 		}
 		logf("  restored all patches")
+	case "near":
+		if len(fs) != 4 {
+			return fmt.Errorf("usage: near <x,y,z|expr> <dz> <radius>")
+		}
+		p, err := parseVec(fs[1])
+		if err != nil {
+			return err
+		}
+		dz, err1 := strconv.ParseFloat(fs[2], 32)
+		r, err2 := strconv.ParseFloat(fs[3], 32)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad dz or radius")
+		}
+		p[2] += float32(dz)
+		hits := findNear(p, float32(r))
+		sort.Slice(hits, func(i, j int) bool { return hits[i].v[2] > hits[j].v[2] })
+		logf("  %d vectors within %.0f of %.1f %.1f %.1f (highest first)", len(hits), r, p[0], p[1], p[2])
+		for _, h := range hits[:min(len(hits), 300)] {
+			logf("    %x %s %.2f %.2f %.2f d=%.1f", h.addr, h.layout, h.v[0], h.v[1], h.v[2], h.d)
+		}
+	case "snap":
+		if len(fs) != 4 {
+			return fmt.Errorf("usage: snap <expr> <size> <depth>")
+		}
+		root, err := evalExpr(fs[1])
+		if err != nil {
+			return err
+		}
+		size, err1 := strconv.ParseUint(fs[2], 0, 32)
+		depth, err2 := strconv.Atoi(fs[3])
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad size or depth")
+		}
+		lastSnap = snapTree(root, int(size), depth)
+		logf("  snapshot of %d blocks", len(lastSnap))
+	case "diff":
+		cs := diffSnap(lastSnap, len(fs) > 1 && fs[1] == "all")
+		logf("  %d changes", len(cs))
+		for _, c := range cs[:min(len(cs), 300)] {
+			logf("    %x %s %.4f -> %.4f", c.addr, c.path, c.old, c.new)
+		}
 	case "wait":
 		ms, err := strconv.Atoi(fs[1])
 		if err != nil {
