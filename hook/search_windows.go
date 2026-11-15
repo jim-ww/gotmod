@@ -162,3 +162,30 @@ func diffSnap(snap []snapBlock, all bool) []change {
 	}
 	return out
 }
+
+type located struct {
+	path string
+	addr uintptr
+	v    [3]float32
+	d    float32
+}
+
+// locateIn searches snapshot blocks for 3-float vectors within r of p and
+// reports each with its pointer path, so the path can be reused later.
+func locateIn(snap []snapBlock, p [3]float32, r float32) []located {
+	var out []located
+	r2 := r * r
+	for _, s := range snap {
+		for off := 0; off+12 <= len(s.data); off += 4 {
+			var v [3]float32
+			for k := range 3 {
+				v[k] = math.Float32frombits(binary.LittleEndian.Uint32(s.data[off+k*4:]))
+			}
+			dx, dy, dz := v[0]-p[0], v[1]-p[1], v[2]-p[2]
+			if d := dx*dx + dy*dy + dz*dz; d <= r2 {
+				out = append(out, located{fmt.Sprintf("%s+%x", s.path, off), s.addr + uintptr(off), v, float32(math.Sqrt(float64(d)))})
+			}
+		}
+	}
+	return out
+}

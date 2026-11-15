@@ -24,6 +24,7 @@ import (
 //	near <x,y,z|expr> <dz> <radius>   find float vectors near a point (+dz up)
 //	snap <expr> <size> <depth> snapshot a pointer tree
 //	diff [all]                 compare with the last snap (fade-like changes)
+//	locate <x,y,z|expr> <dz> <radius>  find vectors near a point inside the last snap, with paths
 //	wait <ms>
 //
 // expr: exe+<hex rva> | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
@@ -166,6 +167,26 @@ func probeLine(line string) error {
 		}
 		lastSnap = snapTree(root, int(size), depth)
 		logf("  snapshot of %d blocks", len(lastSnap))
+	case "locate":
+		if len(fs) != 4 {
+			return fmt.Errorf("usage: locate <x,y,z|expr> <dz> <radius>")
+		}
+		p, err := parseVec(fs[1])
+		if err != nil {
+			return err
+		}
+		dz, err1 := strconv.ParseFloat(fs[2], 32)
+		r, err2 := strconv.ParseFloat(fs[3], 32)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad dz or radius")
+		}
+		p[2] += float32(dz)
+		hits := locateIn(lastSnap, p, float32(r))
+		sort.Slice(hits, func(i, j int) bool { return len(hits[i].path) < len(hits[j].path) })
+		logf("  %d hits within %.0f of %.1f %.1f %.1f", len(hits), r, p[0], p[1], p[2])
+		for _, h := range hits[:min(len(hits), 400)] {
+			logf("    %s (%x) %.2f %.2f %.2f d=%.1f", h.path, h.addr, h.v[0], h.v[1], h.v[2], h.d)
+		}
 	case "diff":
 		cs := diffSnap(lastSnap, len(fs) > 1 && fs[1] == "all")
 		logf("  %d changes", len(cs))
