@@ -11,14 +11,26 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 )
 
-// originals holds the bytes replaced by each active patch.
-var originals = map[uint64][]byte{}
+// originals holds the bytes replaced by each active patch. patchMu
+// serialises patching: patch_code suspends every other thread, so two
+// concurrent patchers would suspend each other.
+var (
+	patchMu   sync.Mutex
+	originals = map[uint64][]byte{}
+)
 
 func writeCode(addr uint64, b []byte) error {
+	patchMu.Lock()
+	defer patchMu.Unlock()
+	return writeCodeLocked(addr, b)
+}
+
+func writeCodeLocked(addr uint64, b []byte) error {
 	for range 100 {
 		switch C.patch_code(C.ulonglong(addr), (*C.uchar)(unsafe.Pointer(&b[0])), C.int(len(b))) {
 		case 0:
@@ -37,6 +49,8 @@ func parseHex(s string) ([]byte, error) { return hex.DecodeString(strings.Replac
 // applyPatch replaces want with repl at addr, refusing if the current bytes
 // differ (wrong game version or already patched).
 func applyPatch(addr uint64, want, repl []byte) error {
+	patchMu.Lock()
+	defer patchMu.Unlock()
 	if len(want) != len(repl) {
 		return fmt.Errorf("expected and new bytes differ in length")
 	}
@@ -50,7 +64,7 @@ func applyPatch(addr uint64, want, repl []byte) error {
 	if !bytes.Equal(cur, want) {
 		return fmt.Errorf("bytes at %x are % x, expected % x", addr, cur, want)
 	}
-	if err := writeCode(addr, repl); err != nil {
+	if err := writeCodeLocked(addr, repl); err != nil {
 		return err
 	}
 	originals[addr] = cur
