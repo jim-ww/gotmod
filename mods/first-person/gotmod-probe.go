@@ -1,18 +1,21 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"gotmod"
 )
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
-// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 trace rotation callers (debug),
+// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 mark a moment for the debug recorder,
 // End toggle body follow (debug).
 
 const (
@@ -59,21 +62,84 @@ func player() uint64 {
 	return gotmod.ReadU64(cam + 0x808)
 }
 
-// traceRotation logs who sets the player's rotation, in 1.5 s windows for
-// 9 s (debug, F11): press it, then do a stealth kill.
-func traceRotation() {
-	p := player()
-	if p == 0 {
-		gotmod.Log("fp: no player yet")
-		return
-	}
-	for i := 0; i < 6; i++ {
-		if err := gotmod.Probe(fmt.Sprintf("callers exe+93df50 rcx=%x", p)); err != nil {
-			gotmod.Log("fp: %v", err)
-			return
+// Debug recorder: keeps the last 3 s of the camera driver and player
+// entity, sampled every 50 ms. F11 marks a moment (press it as the kill
+// starts); 5 s later the window is written to gotmod-rec-<n>.bin for
+// offline diffing. Each sample: u64 ms, u64 driver, u64 player, then
+// recDrv driver bytes and recPly player bytes.
+const (
+	recDrv, recPly = 0x800, 0x1000
+	recBefore      = 60  // samples kept before the mark
+	recAfter       = 100 // samples after it
+)
+
+var (
+	gen     = strconv.FormatInt(time.Now().UnixNano(), 10)
+	recMu   sync.Mutex
+	recRing [][]byte
+	recMark = -1 // samples still to take after a mark, -1 = none
+	recN    int
+)
+
+func recorder() {
+	os.Setenv("GOTMOD_FP_GEN", gen)
+	start := time.Now()
+	for os.Getenv("GOTMOD_FP_GEN") == gen {
+		gotmod.Sleep(50)
+		d, p := gotmod.FirstPersonDriver(), player()
+		smp := make([]byte, 24, 24+recDrv+recPly)
+		binary.LittleEndian.PutUint64(smp, uint64(time.Since(start).Milliseconds()))
+		binary.LittleEndian.PutUint64(smp[8:], d)
+		binary.LittleEndian.PutUint64(smp[16:], p)
+		smp = append(smp, pad(gotmod.Read(d, recDrv), recDrv)...)
+		smp = append(smp, pad(gotmod.Read(p, recPly), recPly)...)
+		recMu.Lock()
+		recRing = append(recRing, smp)
+		if len(recRing) > recBefore+recAfter {
+			recRing = recRing[1:]
 		}
+		if recMark > 0 {
+			recMark--
+		}
+		if recMark == 0 {
+			recMark = -1
+			recN++
+			name := filepath.Join(gotmod.GameDir(), fmt.Sprintf("gotmod-rec-%d.bin", recN))
+			out := append([]byte(nil), bytesJoin(recRing)...)
+			recMu.Unlock()
+			if err := os.WriteFile(name, out, 0o644); err != nil {
+				gotmod.Log("fp: %v", err)
+			} else {
+				gotmod.Log("fp: wrote %s", name)
+			}
+			continue
+		}
+		recMu.Unlock()
 	}
-	gotmod.Log("fp: trace done")
+}
+
+func pad(b []byte, n int) []byte {
+	if len(b) == n {
+		return b
+	}
+	return make([]byte, n)
+}
+
+func bytesJoin(bs [][]byte) []byte {
+	var out []byte
+	for _, b := range bs {
+		out = append(out, b...)
+	}
+	return out
+}
+
+func mark() {
+	recMu.Lock()
+	defer recMu.Unlock()
+	if recMark < 0 {
+		recMark = recAfter
+		gotmod.Log("fp: marked, recording 5 s")
+	}
 }
 
 func load() {
@@ -173,7 +239,6 @@ func adjust(key string, delta, lo, hi float64) func() {
 }
 
 func main() {
-	os.Setenv("GOTMOD_FP_GEN", "") // stops goroutines of the previous script
 	load()
 	if _, ok := cfg["kill_body_free"]; !ok {
 		cfg["kill_body_free"] = 1
@@ -194,7 +259,8 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	gotmod.OnKey(vkF11, func() { go traceRotation() })
+	go recorder() // also stops goroutines of the previous script
+	gotmod.OnKey(vkF11, mark)
 	gotmod.OnKey(vkEnd, func() {
 		body = !body
 		syncBody()
