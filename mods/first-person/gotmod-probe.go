@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"gotmod"
 )
@@ -32,7 +33,55 @@ var (
 	lines   []string // original file, to keep comments when saving
 	on      bool
 	body    = true // End toggles body follow (debug)
+	paused  bool   // body follow paused by the game (stealth kill)
+	gen     = strconv.FormatInt(time.Now().UnixNano(), 10)
 )
+
+// syncBody installs body follow when wanted and not paused by the game.
+func syncBody() {
+	want := on && body && !paused
+	if err := gotmod.FirstPersonBody(want, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"]), float32(cfg["body_turn_speed"])); err != nil {
+		gotmod.Log("fp: %v", err)
+	}
+}
+
+// watch pauses body follow while the player is in a paired animation
+// (stealth kill), so the game keeps Jin aligned with the victim. It logs
+// transitions of candidate state fields. Stops when F10 loads a new script.
+func watch() {
+	os.Setenv("GOTMOD_FP_GEN", gen)
+	var last [4]uint64
+	for os.Getenv("GOTMOD_FP_GEN") == gen {
+		gotmod.Sleep(15)
+		cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
+		if cam == 0 {
+			continue
+		}
+		p := gotmod.ReadU64(cam + 0x820)
+		if p == 0 {
+			p = gotmod.ReadU64(cam + 0x808)
+		}
+		if p == 0 {
+			continue
+		}
+		cur := [4]uint64{
+			gotmod.ReadU64(p+0x148) & 0xffffffff,
+			gotmod.ReadU64(p+0x14c) & 0xffffffff,
+			gotmod.ReadU64(p+0xf58) & 0xffffffff,
+			gotmod.ReadU64(p+0xf94) & 0xffffffff,
+		}
+		if cur != last {
+			gotmod.Log("fp: state 148=%08x 14c=%08x f58=%d f94=%d", cur[0], cur[1], cur[2], cur[3])
+			last = cur
+		}
+		want := cfg["kill_body_free"] != 0 && cur[3] == 0
+		if want != paused {
+			paused = want
+			gotmod.Log("fp: body follow paused=%v", paused)
+			syncBody()
+		}
+	}
+}
 
 func load() {
 	b, err := os.ReadFile(cfgPath)
@@ -168,10 +217,8 @@ func setEnabled(want bool) {
 		gotmod.Log("fp: %v", err)
 		return
 	}
-	if err := gotmod.FirstPersonBody(want, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"]), float32(cfg["body_turn_speed"])); err != nil {
-		gotmod.Log("fp: %v", err)
-	}
 	on = want
+	syncBody()
 	gotmod.Log("fp: enabled=%v fov=%g near=%g", on, cfg["fov"], cfg["near"])
 }
 
@@ -193,6 +240,10 @@ func adjust(key string, delta, lo, hi float64) func() {
 
 func main() {
 	load()
+	if _, ok := cfg["kill_body_free"]; !ok {
+		cfg["kill_body_free"] = 1
+		save()
+	}
 	on = gotmod.ReadU64(gotmod.ExeBase()+0x7ec160)&0xffff == 0xb848
 	setEnabled(cfg["enabled"] != 0)
 	gotmod.OnKey(vkF6, func() {
@@ -209,11 +260,10 @@ func main() {
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
 	gotmod.OnKey(vkF11, func() { go record() })
+	go watch()
 	gotmod.OnKey(vkEnd, func() {
 		body = !body
-		if err := gotmod.FirstPersonBody(on && body, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"]), float32(cfg["body_turn_speed"])); err != nil {
-			gotmod.Log("fp: %v", err)
-		}
+		syncBody()
 		gotmod.Log("fp: body follow=%v", body)
 	})
 }
