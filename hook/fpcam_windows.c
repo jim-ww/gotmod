@@ -28,6 +28,9 @@ static int drv_angle_off = -1; // byte offset of the pitch angle in the driver, 
 static float drv_angle_sign = 1;
 static DWORD64 driver_ret;         // return address of the driver's SetTransform call
 static char *volatile last_driver; // camera driver seen by the last frame
+// 1 while the last camera transform came from the gameplay follow driver;
+// cutscene and other cameras set it from elsewhere and are left alone
+static volatile int gameplay_cam;
 
 static int safe_read(DWORD64 addr, void *out, SIZE_T n) {
 	SIZE_T got = 0;
@@ -80,9 +83,11 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	// cam_global is in the exe image and always mapped: read it directly,
 	// this runs for every entity transform update
 	DWORD64 cam = fp_enabled ? *(volatile DWORD64 *)cam_global : 0;
-	if (cam && (char *)cam == ent) {
+	if (cam && (char *)cam == ent)
+		gameplay_cam = ret == driver_ret;
+	if (cam && (char *)cam == ent && gameplay_cam) {
 		float over = clamp_pitch(t);
-		if (ret == driver_ret) {
+		{
 			last_driver = rdi;
 			// push the clamp back into the driver so there is no dead zone
 			if (over != 0 && drv_angle_off >= 0) {
@@ -183,7 +188,7 @@ static float wrap(float a) {
 }
 
 void fp_set_rotation(char *ent, const float *q, void *r8) {
-	if (body_enabled && fp_enabled && ent == player && fabsf(q[0]) + fabsf(q[1]) < 0.05f) {
+	if (body_enabled && fp_enabled && gameplay_cam && ent == player && fabsf(q[0]) + fabsf(q[1]) < 0.05f) {
 		float body = 2 * atan2f(q[2], q[3]);
 		float lim = player_moving ? move_max : idle_max;
 		float diff = wrap(body - cam_yaw);
@@ -245,7 +250,7 @@ static set_float_fn set_fov_orig, set_near_orig;
 static float fov_h; // horizontal degrees, 0 = game value
 static float near_cm;
 
-static int is_fp_camera(char *cam) { return fp_enabled && cam == *(char *volatile *)cam_global; }
+static int is_fp_camera(char *cam) { return fp_enabled && gameplay_cam && cam == *(char *volatile *)cam_global; }
 
 void fp_set_fov(char *cam, float vfov) {
 	if (fov_h > 0 && is_fp_camera(cam)) {
