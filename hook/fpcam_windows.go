@@ -45,15 +45,25 @@ type detour struct {
 	tramp unsafe.Pointer
 }
 
-func (d *detour) install(entry unsafe.Pointer) error {
-	target := uint64(exeBase()) + d.rva
-	if d.tramp == nil {
-		d.tramp = C.make_tramp(C.ulonglong(target), (*C.uchar)(unsafe.Pointer(&d.orig[0])), C.int(len(d.orig)))
-		if d.tramp == nil {
-			return fmt.Errorf("detour %x: cannot allocate trampoline", d.rva)
-		}
+// prepare builds the trampoline. The C side must know it before install,
+// since game threads may enter the hook as soon as the jump is written.
+func (d *detour) prepare() error {
+	if d.tramp != nil {
+		return nil
 	}
-	return applyPatch(target, d.orig, absJump(uint64(uintptr(entry)), len(d.orig)))
+	target := uint64(exeBase()) + d.rva
+	d.tramp = C.make_tramp(C.ulonglong(target), (*C.uchar)(unsafe.Pointer(&d.orig[0])), C.int(len(d.orig)))
+	if d.tramp == nil {
+		return fmt.Errorf("detour %x: cannot allocate trampoline", d.rva)
+	}
+	return nil
+}
+
+func (d *detour) install(entry unsafe.Pointer) error {
+	if d.tramp == nil {
+		return fmt.Errorf("detour %x: not prepared", d.rva)
+	}
+	return applyPatch(uint64(exeBase())+d.rva, d.orig, absJump(uint64(uintptr(entry)), len(d.orig)))
 }
 
 func (d *detour) remove() error {
@@ -102,13 +112,18 @@ func firstPerson(on bool) error {
 	if err := applyPatch(target, setTransformOrig, jmp); err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
+	for _, d := range []*detour{fovDetour, nearDetour} {
+		if err := d.prepare(); err != nil {
+			return err
+		}
+	}
+	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
 	if err := fovDetour.install(C.fp_fov_entry()); err != nil {
 		return err
 	}
 	if err := nearDetour.install(C.fp_near_entry()); err != nil {
 		return err
 	}
-	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
 	C.fp_enable(1)
 	return nil
 }
@@ -140,10 +155,13 @@ func firstPersonBody(on bool, idleDeg, moveDeg float32) error {
 		C.fp_body_enable(0)
 		return rotDetour.remove()
 	}
-	if err := rotDetour.install(C.fp_body_entry()); err != nil {
+	if err := rotDetour.prepare(); err != nil {
 		return fmt.Errorf("body: %w", err)
 	}
 	C.fp_set_trampolines(rotDetour.tramp, nil, nil)
+	if err := rotDetour.install(C.fp_body_entry()); err != nil {
+		return fmt.Errorf("body: %w", err)
+	}
 	C.fp_body_enable(1)
 	return nil
 }
