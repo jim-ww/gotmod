@@ -1,7 +1,9 @@
 package main
 
 /*
-void fp_init(unsigned long long cam_global_addr, unsigned long long update_world_addr);
+void fp_init(unsigned long long cam_global_addr, unsigned long long update_world_addr, unsigned long long drv_ret);
+void fp_pitch_config(float down_deg, float up_deg, int angle_off, float sign);
+unsigned long long fp_driver(void);
 void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
 void *fp_entry(void);
@@ -11,7 +13,7 @@ void fp_view_config(float fov_deg, float clip);
 void *fp_fov_entry(void);
 void *fp_near_entry(void);
 void fp_body_enable(int on);
-void fp_body_config(float idle_deg, float move_deg);
+void fp_body_config(float idle_deg, float move_deg, float speed_deg);
 void *fp_body_entry(void);
 */
 import "C"
@@ -29,6 +31,7 @@ const (
 	rvaSetTargetRot = 0x93df50
 	rvaSetFov       = 0x7ec260
 	rvaSetNearClip  = 0x7ec360
+	rvaDriverRet    = 0x674381 // return address of the camera driver's SetTransform call
 )
 
 // SetFov prologue: push rbx; sub rsp,20h; ucomiss xmm1,[rcx+670h]; mov rbx,rcx
@@ -104,7 +107,7 @@ func firstPerson(on bool) error {
 		}
 		return writeCode(target, originals[target])
 	}
-	C.fp_init(C.ulonglong(base+rvaCamGlobal), C.ulonglong(base+rvaUpdateWorld))
+	C.fp_init(C.ulonglong(base+rvaCamGlobal), C.ulonglong(base+rvaUpdateWorld), C.ulonglong(base+rvaDriverRet))
 	jmp := make([]byte, 12) // mov rax, imm64; jmp rax
 	jmp[0], jmp[1] = 0x48, 0xb8
 	binary.LittleEndian.PutUint64(jmp[2:], uint64(uintptr(C.fp_entry())))
@@ -128,6 +131,15 @@ func firstPerson(on bool) error {
 	return nil
 }
 
+// firstPersonPitch limits looking down/up (degrees). angleOff >= 0 is the
+// byte offset of the driver's pitch angle to clamp too (sign maps it to
+// "up positive"); -1 clamps only the rendered view.
+func firstPersonPitch(downDeg, upDeg float32, angleOff int, sign float32) {
+	C.fp_pitch_config(C.float(downDeg), C.float(upDeg), C.int(angleOff), C.float(sign))
+}
+
+func firstPersonDriver() uint64 { return uint64(C.fp_driver()) }
+
 // firstPersonView sets horizontal FOV (degrees) and near clip (cm) used in
 // first person; 0 keeps the game's value.
 func firstPersonView(fovDeg, nearCm float32) { C.fp_view_config(C.float(fovDeg), C.float(nearCm)) }
@@ -149,8 +161,8 @@ func absJump(addr uint64, n int) []byte {
 
 // firstPersonBody makes Jin's body yaw follow the camera (needs first
 // person on). idleDeg/moveDeg: max camera-body yaw difference.
-func firstPersonBody(on bool, idleDeg, moveDeg float32) error {
-	C.fp_body_config(C.float(idleDeg), C.float(moveDeg))
+func firstPersonBody(on bool, idleDeg, moveDeg, turnDegPerSec float32) error {
+	C.fp_body_config(C.float(idleDeg), C.float(moveDeg), C.float(turnDegPerSec))
 	if !on {
 		C.fp_body_enable(0)
 		return rotDetour.remove()

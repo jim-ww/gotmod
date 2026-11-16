@@ -22,18 +22,78 @@ static volatile int player_moving;
 static float last_pos[3];
 static LARGE_INTEGER last_t;
 
+// pitch limits (radians, up positive) and the driver angle to clamp
+static float pitch_down = 1.5707963f, pitch_up = 1.5707963f;
+static int drv_angle_off = -1; // byte offset of the pitch angle in the driver, -1 = render clamp only
+static float drv_angle_sign = 1;
+static DWORD64 driver_ret;         // return address of the driver's SetTransform call
+static char *volatile last_driver; // camera driver seen by the last frame
+
 static int safe_read(DWORD64 addr, void *out, SIZE_T n) {
 	SIZE_T got = 0;
 	return addr && ReadProcessMemory(GetCurrentProcess(), (void *)addr, out, n, &got) && got == n;
 }
 
-void fp_set_transform(char *ent, const float *m) {
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// clamp_pitch rebuilds rows 0 (forward), 1 (right), 2 (up) with the
+// forward pitch limited, keeping yaw. Returns the pitch overshoot.
+static float clamp_pitch(float *t) {
+	float fz = clampf(t[2], -1, 1);
+	float p = asinf(fz);
+	float pc = clampf(p, -pitch_down, pitch_up);
+	if (pc == p)
+		return 0;
+	float hx = t[0], hy = t[1], hl = sqrtf(hx * hx + hy * hy);
+	if (hl < 1e-4f) { // looking straight up/down: yaw from the up vector
+		hx = -t[8] * (fz > 0 ? 1 : -1);
+		hy = -t[9] * (fz > 0 ? 1 : -1);
+		hl = sqrtf(hx * hx + hy * hy);
+		if (hl < 1e-4f)
+			return 0;
+	}
+	hx /= hl;
+	hy /= hl;
+	float c = cosf(pc), sn = sinf(pc);
+	float f[3] = {c * hx, c * hy, sn};
+	float r[3] = {t[4], t[5], 0};
+	float rl = sqrtf(r[0] * r[0] + r[1] * r[1]);
+	if (rl > 1e-4f) {
+		r[0] /= rl;
+		r[1] /= rl;
+	}
+	float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
+	if (u[0] * t[8] + u[1] * t[9] + u[2] * t[10] < 0) {
+		u[0] = -u[0];
+		u[1] = -u[1];
+		u[2] = -u[2];
+	}
+	memcpy(t, f, 12);
+	memcpy(t + 4, r, 12);
+	memcpy(t + 8, u, 12);
+	return p - pc;
+}
+
+void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	float t[16];
 	memcpy(t, m, sizeof t);
 	// cam_global is in the exe image and always mapped: read it directly,
 	// this runs for every entity transform update
 	DWORD64 cam = fp_enabled ? *(volatile DWORD64 *)cam_global : 0;
 	if (cam && (char *)cam == ent) {
+		float over = clamp_pitch(t);
+		if (ret == driver_ret) {
+			last_driver = rdi;
+			// push the clamp back into the driver so there is no dead zone
+			if (over != 0 && drv_angle_off >= 0) {
+				float a;
+				if (safe_read((DWORD64)rdi + drv_angle_off, &a, 4)) {
+					a -= over * drv_angle_sign;
+					SIZE_T w;
+					WriteProcessMemory(GetCurrentProcess(), rdi + drv_angle_off, &a, 4, &w);
+				}
+			}
+		}
 		DWORD64 tgt = 0, bones = 0;
 		float h[3];
 		if (!safe_read(cam + 0x820, &tgt, 8) || !tgt)
@@ -67,10 +127,29 @@ void fp_set_transform(char *ent, const float *m) {
 	update_world(ent);
 }
 
-void fp_init(unsigned long long cam_global_addr, unsigned long long update_world_addr) {
+void fp_init(unsigned long long cam_global_addr, unsigned long long update_world_addr, unsigned long long drv_ret) {
 	cam_global = cam_global_addr;
 	update_world = (update_world_fn)update_world_addr;
+	driver_ret = drv_ret;
 }
+
+// fp_transform_stub passes rdi (the camera driver when called from it) and
+// the return address to fp_set_transform as 3rd and 4th arguments.
+__asm__(".globl fp_transform_stub\n"
+	"fp_transform_stub:\n"
+	"\tmov %rdi, %r8\n"
+	"\tmov (%rsp), %r9\n"
+	"\tjmp fp_set_transform\n");
+void fp_transform_stub(void);
+
+void fp_pitch_config(float down_deg, float up_deg, int angle_off, float sign) {
+	pitch_down = down_deg * 3.14159265f / 180;
+	pitch_up = up_deg * 3.14159265f / 180;
+	drv_angle_off = angle_off;
+	drv_angle_sign = sign;
+}
+
+unsigned long long fp_driver(void) { return (unsigned long long)last_driver; }
 
 void fp_enable(int on) { InterlockedExchange(&fp_enabled, on ? 1 : 0); }
 
@@ -81,7 +160,7 @@ void fp_config(int boff, int idx, float fwd, float up) {
 	up_off = up;
 }
 
-void *fp_entry(void) { return (void *)fp_set_transform; }
+void *fp_entry(void) { return (void *)fp_transform_stub; }
 
 // Body yaw follows the camera: the game's SetTargetRotation(entity, quat, r8)
 // (exe+93df50) is detoured here; for the player the yaw is clamped to within
@@ -91,6 +170,9 @@ static set_rot_fn set_rot_orig; // trampoline: relocated prologue + jump back
 static volatile LONG body_enabled;
 static float idle_max = 1.2217f; // 70 degrees
 static float move_max = 0;
+static float turn_speed = 0; // rad/s, 0 = instant
+static float body_yaw;       // last yaw we applied
+static LARGE_INTEGER body_t;
 
 static float wrap(float a) {
 	while (a > 3.14159265f)
@@ -107,10 +189,23 @@ void fp_set_rotation(char *ent, const float *q, void *r8) {
 		float diff = wrap(body - cam_yaw);
 		if (fabsf(diff) > lim) {
 			float yaw = cam_yaw + (diff > 0 ? lim : -lim);
+			if (turn_speed > 0) {
+				// turn from where we left the body towards the target at turn_speed
+				LARGE_INTEGER now, freq;
+				QueryPerformanceCounter(&now);
+				QueryPerformanceFrequency(&freq);
+				float dt = (float)((double)(now.QuadPart - body_t.QuadPart) / (double)freq.QuadPart);
+				body_t = now;
+				float from = (dt > 0 && dt < 0.25f) ? body_yaw : body;
+				float d = wrap(yaw - from), step = turn_speed * (dt < 0.25f ? dt : 0.25f);
+				yaw = fabsf(d) <= step ? yaw : from + (d > 0 ? step : -step);
+			}
+			body_yaw = yaw;
 			float nq[4] = {0, 0, sinf(yaw / 2), cosf(yaw / 2)};
 			set_rot_orig(ent, nq, r8);
 			return;
 		}
+		body_yaw = body;
 	}
 	set_rot_orig(ent, q, r8);
 }
@@ -134,9 +229,10 @@ void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
 
 void fp_body_enable(int on) { InterlockedExchange(&body_enabled, on ? 1 : 0); }
 
-void fp_body_config(float idle_deg, float move_deg) {
+void fp_body_config(float idle_deg, float move_deg, float speed_deg) {
 	idle_max = idle_deg * 3.14159265f / 180;
 	move_max = move_deg * 3.14159265f / 180;
+	turn_speed = speed_deg * 3.14159265f / 180;
 }
 
 void *fp_body_entry(void) { return (void *)fp_set_rotation; }

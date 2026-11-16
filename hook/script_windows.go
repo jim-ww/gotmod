@@ -101,10 +101,13 @@ var scriptExports = interp.Exports{
 		// FirstPersonConfig(bonesOff, boneIdx, fwdCm, upCm) tunes it live.
 		"FirstPerson":       reflect.ValueOf(firstPerson),
 		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
-		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg): body yaw follows camera.
+		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg, turnDegPerSec): body yaw follows camera.
 		"FirstPersonBody": reflect.ValueOf(firstPersonBody),
 		// FirstPersonView(fovHorizontalDeg, nearClipCm), 0 = game value.
 		"FirstPersonView": reflect.ValueOf(firstPersonView),
+		// FirstPersonPitch(downDeg, upDeg, driverAngleOff, sign); FirstPersonDriver() = camera driver.
+		"FirstPersonPitch":  reflect.ValueOf(firstPersonPitch),
+		"FirstPersonDriver": reflect.ValueOf(firstPersonDriver),
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),
 		"GameDir": reflect.ValueOf(gameDir),

@@ -12,7 +12,7 @@ import (
 )
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
-// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip.
+// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 log angles.
 
 const (
 	vkF6     = 0x75
@@ -20,6 +20,7 @@ const (
 	vkPgDn   = 0x22
 	vkInsert = 0x2d
 	vkDelete = 0x2e
+	vkF11    = 0x7a
 )
 
 var (
@@ -94,6 +95,20 @@ func save() {
 func apply() {
 	gotmod.FirstPersonConfig(0x278, int(cfg["head_bone"]), float32(cfg["forward"]), float32(cfg["up"]))
 	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]))
+	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
+}
+
+// logAngles dumps the camera driver's angle vectors (debug, F11).
+func logAngles() {
+	d := gotmod.FirstPersonDriver()
+	if d == 0 {
+		gotmod.Log("fp: no driver yet")
+		return
+	}
+	cam, _ := gotmod.Eval("[exe+1edbe48]")
+	gotmod.Log("fp: driver %x forward.z=%.3f +60: %.4f %.4f %.4f %.4f  +100: %.4f %.4f %.4f %.4f", d, gotmod.ReadF32(cam+0x108),
+		gotmod.ReadF32(d+0x60), gotmod.ReadF32(d+0x64), gotmod.ReadF32(d+0x68), gotmod.ReadF32(d+0x6c),
+		gotmod.ReadF32(d+0x100), gotmod.ReadF32(d+0x104), gotmod.ReadF32(d+0x108), gotmod.ReadF32(d+0x10c))
 }
 
 func setEnabled(want bool) {
@@ -102,7 +117,7 @@ func setEnabled(want bool) {
 		gotmod.Log("fp: %v", err)
 		return
 	}
-	if err := gotmod.FirstPersonBody(want, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"])); err != nil {
+	if err := gotmod.FirstPersonBody(want, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"]), float32(cfg["body_turn_speed"])); err != nil {
 		gotmod.Log("fp: %v", err)
 	}
 	on = want
@@ -142,4 +157,5 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
+	gotmod.OnKey(vkF11, logAngles)
 }
