@@ -115,22 +115,22 @@ void fp_set_rotation(char *ent, const float *q, void *r8) {
 	set_rot_orig(ent, q, r8);
 }
 
-// fp_body_init builds the trampoline from the original prologue bytes.
-int fp_body_init(unsigned long long target, const unsigned char *prologue, int n) {
-	if (set_rot_orig)
-		return 0;
+// make_tramp copies a relocatable prologue to executable memory followed by
+// a jump back to target+n, giving a callable "original function".
+void *make_tramp(unsigned long long target, const unsigned char *prologue, int n) {
 	unsigned char *tr = VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 	if (!tr)
-		return -1;
+		return NULL;
 	memcpy(tr, prologue, n);
 	unsigned char jmp[6] = {0xff, 0x25, 0, 0, 0, 0}; // jmp [rip+0]
 	memcpy(tr + n, jmp, 6);
 	unsigned long long back = target + n;
 	memcpy(tr + n + 6, &back, 8);
 	FlushInstructionCache(GetCurrentProcess(), tr, 64);
-	set_rot_orig = (set_rot_fn)tr;
-	return 0;
+	return tr;
 }
+
+void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
 
 void fp_body_enable(int on) { InterlockedExchange(&body_enabled, on ? 1 : 0); }
 
@@ -140,3 +140,45 @@ void fp_body_config(float idle_deg, float move_deg) {
 }
 
 void *fp_body_entry(void) { return (void *)fp_set_rotation; }
+
+// FOV and near clip for the camera in first person. SetFov(cam, vfov rad)
+// is exe+7ec260, SetNearClip(cam, cm) is exe+7ec360; both are set by the
+// camera driver every frame.
+typedef void (*set_float_fn)(char *cam, float v);
+static set_float_fn set_fov_orig, set_near_orig;
+static float fov_h; // horizontal degrees, 0 = game value
+static float near_cm;
+
+static int is_fp_camera(char *cam) { return fp_enabled && cam == *(char *volatile *)cam_global; }
+
+void fp_set_fov(char *cam, float vfov) {
+	if (fov_h > 0 && is_fp_camera(cam)) {
+		float aspect = *(float *)(cam + 0x67c);
+		if (aspect > 0.1f)
+			vfov = 2 * atanf(tanf(fov_h * 3.14159265f / 360) / aspect);
+	}
+	set_fov_orig(cam, vfov);
+}
+
+void fp_set_near(char *cam, float clip) {
+	if (near_cm > 0 && is_fp_camera(cam))
+		clip = near_cm;
+	set_near_orig(cam, clip);
+}
+
+void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near) {
+	if (set_rot)
+		set_rot_orig = (set_rot_fn)set_rot;
+	if (set_fov)
+		set_fov_orig = (set_float_fn)set_fov;
+	if (set_near)
+		set_near_orig = (set_float_fn)set_near;
+}
+
+void fp_view_config(float fov_deg, float clip) {
+	fov_h = fov_deg;
+	near_cm = clip;
+}
+
+void *fp_fov_entry(void) { return (void *)fp_set_fov; }
+void *fp_near_entry(void) { return (void *)fp_set_near; }

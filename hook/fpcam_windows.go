@@ -5,7 +5,11 @@ void fp_init(unsigned long long cam_global_addr, unsigned long long update_world
 void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
 void *fp_entry(void);
-int fp_body_init(unsigned long long target, const unsigned char *prologue, int n);
+void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
+void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
+void fp_view_config(float fov_deg, float clip);
+void *fp_fov_entry(void);
+void *fp_near_entry(void);
 void fp_body_enable(int on);
 void fp_body_config(float idle_deg, float move_deg);
 void *fp_body_entry(void);
@@ -23,6 +27,47 @@ const (
 	rvaUpdateWorld  = 0x7ed500
 	rvaCamGlobal    = 0x1edbe48
 	rvaSetTargetRot = 0x93df50
+	rvaSetFov       = 0x7ec260
+	rvaSetNearClip  = 0x7ec360
+)
+
+// SetFov prologue: push rbx; sub rsp,20h; ucomiss xmm1,[rcx+670h]; mov rbx,rcx
+var setFovOrig = []byte{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x0f, 0x2e, 0x89, 0x70, 0x06, 0x00, 0x00, 0x48, 0x8b, 0xd9}
+
+// SetNearClip prologue: push rbx; sub rsp,20h; mov rax,[rcx]; mov rbx,rcx; movss [rcx+664h],xmm1
+var setNearOrig = []byte{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd9, 0xf3, 0x0f, 0x11, 0x89, 0x64, 0x06, 0x00, 0x00}
+
+// detour is a function replaced by a jump to entry, with a trampoline so
+// the replacement can call the original.
+type detour struct {
+	rva   uint64
+	orig  []byte
+	tramp unsafe.Pointer
+}
+
+func (d *detour) install(entry unsafe.Pointer) error {
+	target := uint64(exeBase()) + d.rva
+	if d.tramp == nil {
+		d.tramp = C.make_tramp(C.ulonglong(target), (*C.uchar)(unsafe.Pointer(&d.orig[0])), C.int(len(d.orig)))
+		if d.tramp == nil {
+			return fmt.Errorf("detour %x: cannot allocate trampoline", d.rva)
+		}
+	}
+	return applyPatch(target, d.orig, absJump(uint64(uintptr(entry)), len(d.orig)))
+}
+
+func (d *detour) remove() error {
+	target := uint64(exeBase()) + d.rva
+	if orig, ok := originals[target]; ok {
+		return writeCode(target, orig)
+	}
+	return nil
+}
+
+var (
+	rotDetour  = &detour{rva: rvaSetTargetRot, orig: setTargetRotOrig}
+	fovDetour  = &detour{rva: rvaSetFov, orig: setFovOrig}
+	nearDetour = &detour{rva: rvaSetNearClip, orig: setNearOrig}
 )
 
 // prologue of SetTargetRotation: mov [rsp+8],rbx; push rdi; sub rsp,70h;
@@ -39,6 +84,11 @@ func firstPerson(on bool) error {
 	target := base + rvaSetTransform
 	if !on {
 		C.fp_enable(0)
+		for _, d := range []*detour{fovDetour, nearDetour} {
+			if err := d.remove(); err != nil {
+				return err
+			}
+		}
 		if _, ok := originals[target]; !ok {
 			return nil
 		}
@@ -52,9 +102,20 @@ func firstPerson(on bool) error {
 	if err := applyPatch(target, setTransformOrig, jmp); err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
+	if err := fovDetour.install(C.fp_fov_entry()); err != nil {
+		return err
+	}
+	if err := nearDetour.install(C.fp_near_entry()); err != nil {
+		return err
+	}
+	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
 	C.fp_enable(1)
 	return nil
 }
+
+// firstPersonView sets horizontal FOV (degrees) and near clip (cm) used in
+// first person; 0 keeps the game's value.
+func firstPersonView(fovDeg, nearCm float32) { C.fp_view_config(C.float(fovDeg), C.float(nearCm)) }
 
 func firstPersonConfig(bonesOff, boneIdx int, fwd, up float32) {
 	C.fp_config(C.int(bonesOff), C.int(boneIdx), C.float(fwd), C.float(up))
@@ -74,22 +135,15 @@ func absJump(addr uint64, n int) []byte {
 // firstPersonBody makes Jin's body yaw follow the camera (needs first
 // person on). idleDeg/moveDeg: max camera-body yaw difference.
 func firstPersonBody(on bool, idleDeg, moveDeg float32) error {
-	target := uint64(exeBase()) + rvaSetTargetRot
 	C.fp_body_config(C.float(idleDeg), C.float(moveDeg))
 	if !on {
 		C.fp_body_enable(0)
-		if orig, ok := originals[target]; ok {
-			return writeCode(target, orig)
-		}
-		return nil
+		return rotDetour.remove()
 	}
-	p := setTargetRotOrig
-	if C.fp_body_init(C.ulonglong(target), (*C.uchar)(unsafe.Pointer(&p[0])), C.int(len(p))) != 0 {
-		return fmt.Errorf("body: cannot allocate trampoline")
-	}
-	if err := applyPatch(target, setTargetRotOrig, absJump(uint64(uintptr(C.fp_body_entry())), len(setTargetRotOrig))); err != nil {
+	if err := rotDetour.install(C.fp_body_entry()); err != nil {
 		return fmt.Errorf("body: %w", err)
 	}
+	C.fp_set_trampolines(rotDetour.tramp, nil, nil)
 	C.fp_body_enable(1)
 	return nil
 }

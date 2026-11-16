@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/traefik/yaegi/interp"
@@ -40,6 +41,51 @@ func scriptReadF32(addr uint64) float32 {
 	return f32(b, 0)
 }
 
+// Hotkeys registered by the current script; cleared before each F10 run.
+var (
+	keyMu       sync.Mutex
+	keyHandlers = map[int]func(){}
+)
+
+func onKey(vk int, fn func()) {
+	keyMu.Lock()
+	keyHandlers[vk] = fn
+	keyMu.Unlock()
+}
+
+// pollScriptKeys calls handlers on key press, recovering script panics.
+func pollScriptKeys() {
+	prev := map[int]bool{}
+	for {
+		time.Sleep(30 * time.Millisecond)
+		keyMu.Lock()
+		hs := make(map[int]func(), len(keyHandlers))
+		for k, f := range keyHandlers {
+			hs[k] = f
+		}
+		keyMu.Unlock()
+		for k, f := range hs {
+			down := keyDown(k)
+			if down && !prev[k] {
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							logf("script key %#x: panic: %v", k, r)
+						}
+					}()
+					f()
+				}()
+			}
+			prev[k] = down
+		}
+	}
+}
+
+func gameDir() string {
+	exe, _ := os.Executable()
+	return filepath.Dir(exe)
+}
+
 var scriptExports = interp.Exports{
 	"gotmod/gotmod": {
 		"Log":     reflect.ValueOf(func(format string, a ...any) { logf("  "+format, a...) }),
@@ -57,6 +103,11 @@ var scriptExports = interp.Exports{
 		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
 		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg): body yaw follows camera.
 		"FirstPersonBody": reflect.ValueOf(firstPersonBody),
+		// FirstPersonView(fovHorizontalDeg, nearClipCm), 0 = game value.
+		"FirstPersonView": reflect.ValueOf(firstPersonView),
+		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
+		"OnKey":   reflect.ValueOf(onKey),
+		"GameDir": reflect.ValueOf(gameDir),
 	},
 }
 
@@ -71,6 +122,9 @@ func runScript() bool {
 			logf("script: panic: %v", r)
 		}
 	}()
+	keyMu.Lock()
+	clear(keyHandlers)
+	keyMu.Unlock()
 	i := interp.New(interp.Options{})
 	if err := i.Use(stdlib.Symbols); err != nil {
 		logf("script: %v", err)
