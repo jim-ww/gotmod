@@ -32,6 +32,22 @@ static char *volatile last_driver; // camera driver seen by the last frame
 // cutscene and other cameras set it from elsewhere and are left alone
 static volatile int gameplay_cam;
 
+// chest bone: its axis row gives the torso direction; stances twist it away
+// from the entity facing
+static int chest_idx = 11, chest_axis = 2;
+static volatile float chest_offset; // chest yaw - entity yaw
+static volatile float chest_yaw;
+static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
+static float side_ref = 1.2217f;           // 70 degrees
+
+static float wrap(float a) {
+	while (a > 3.14159265f)
+		a -= 6.2831853f;
+	while (a < -3.14159265f)
+		a += 6.2831853f;
+	return a;
+}
+
 static int safe_read(DWORD64 addr, void *out, SIZE_T n) {
 	SIZE_T got = 0;
 	return addr && ReadProcessMemory(GetCurrentProcess(), (void *)addr, out, n, &got) && got == n;
@@ -41,10 +57,10 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ?
 
 // clamp_pitch rebuilds rows 0 (forward), 1 (right), 2 (up) with the
 // forward pitch limited, keeping yaw. Returns the pitch overshoot.
-static float clamp_pitch(float *t) {
+static float clamp_pitch(float *t, float lim_down, float lim_up) {
 	float fz = clampf(t[2], -1, 1);
 	float p = asinf(fz);
-	float pc = clampf(p, -pitch_down, pitch_up);
+	float pc = clampf(p, -lim_down, lim_up);
 	if (pc == p)
 		return 0;
 	float hx = t[0], hy = t[1], hl = sqrtf(hx * hx + hy * hy);
@@ -86,28 +102,36 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	if (cam && (char *)cam == ent)
 		gameplay_cam = ret == driver_ret;
 	if (cam && (char *)cam == ent && gameplay_cam) {
-		float over = clamp_pitch(t);
-		{
-			last_driver = rdi;
-			// push the clamp back into the driver so there is no dead zone
-			if (over != 0 && drv_angle_off >= 0) {
-				float a;
-				if (safe_read((DWORD64)rdi + drv_angle_off, &a, 4)) {
-					a -= over * drv_angle_sign;
-					SIZE_T w;
-					WriteProcessMemory(GetCurrentProcess(), rdi + drv_angle_off, &a, 4, &w);
-				}
-			}
-		}
+		last_driver = rdi;
+		cam_yaw = atan2f(t[1], t[0]);
 		DWORD64 tgt = 0, bones = 0;
-		float h[3];
 		if (!safe_read(cam + 0x820, &tgt, 8) || !tgt)
 			safe_read(cam + 0x808, &tgt, 8);
-		if (safe_read(tgt + bones_off, &bones, 8) && safe_read(bones + (DWORD64)bone_idx * 0x40 + 0x30, h, sizeof h)) {
-			float dx = h[0] - t[12], dy = h[1] - t[13], dz = h[2] - t[14];
-			// only trust a head within 20 m of where the game put the camera
+		int have_bones = safe_read(tgt + bones_off, &bones, 8) && bones;
+		float h[3], ch[3], ef[2];
+		int have_head = have_bones && safe_read(bones + (DWORD64)bone_idx * 0x40 + 0x30, h, sizeof h);
+		// chest direction relative to the entity facing (stance twist)
+		if (have_bones && safe_read(bones + (DWORD64)chest_idx * 0x40 + (DWORD64)chest_axis * 16, ch, sizeof ch) &&
+		    safe_read(tgt + 0x150, ef, sizeof ef)) {
+			float cy = atan2f(ch[1], ch[0]);
+			chest_offset = wrap(cy - atan2f(ef[1], ef[0]));
+			chest_yaw = cy;
+		}
+		// look-down limit tightens as the view turns away from the chest
+		float side = fabsf(wrap(cam_yaw - chest_yaw)) / side_ref;
+		float down = pitch_down + (pitch_down_side - pitch_down) * clampf(side, 0, 1);
+		float over = clamp_pitch(t, down, pitch_up);
+		// push the clamp back into the driver so there is no dead zone
+		if (over != 0 && drv_angle_off >= 0) {
+			float a;
+			if (safe_read((DWORD64)rdi + drv_angle_off, &a, 4)) {
+				a -= over * drv_angle_sign;
+				SIZE_T w;
+				WriteProcessMemory(GetCurrentProcess(), rdi + drv_angle_off, &a, 4, &w);
+			}
+		}
+		if (have_head) {
 			player = (char *)tgt;
-			cam_yaw = atan2f(t[1], t[0]);
 			float p[3];
 			LARGE_INTEGER now, freq;
 			QueryPerformanceCounter(&now);
@@ -120,6 +144,8 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				memcpy(last_pos, p, sizeof p);
 				last_t = now;
 			}
+			// only trust a head within 20 m of where the game put the camera
+			float dx = h[0] - t[12], dy = h[1] - t[13], dz = h[2] - t[14];
 			if (dx * dx + dy * dy + dz * dz < 2000.f * 2000.f) {
 				t[12] = h[0] + t[0] * fwd_off;
 				t[13] = h[1] + t[1] * fwd_off;
@@ -146,6 +172,13 @@ __asm__(".globl fp_transform_stub\n"
 	"\tmov (%rsp), %r9\n"
 	"\tjmp fp_set_transform\n");
 void fp_transform_stub(void);
+
+void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg) {
+	chest_idx = idx;
+	chest_axis = axis;
+	pitch_down_side = down_side_deg * 3.14159265f / 180;
+	side_ref = side_ref_deg > 1 ? side_ref_deg * 3.14159265f / 180 : 1.2217f;
+}
 
 void fp_pitch_config(float down_deg, float up_deg, int angle_off, float sign) {
 	pitch_down = down_deg * 3.14159265f / 180;
@@ -179,21 +212,17 @@ static float turn_speed = 0; // rad/s, 0 = instant
 static float body_yaw;       // last yaw we applied
 static LARGE_INTEGER body_t;
 
-static float wrap(float a) {
-	while (a > 3.14159265f)
-		a -= 6.2831853f;
-	while (a < -3.14159265f)
-		a += 6.2831853f;
-	return a;
-}
 
 void fp_set_rotation(char *ent, const float *q, void *r8) {
 	if (body_enabled && fp_enabled && gameplay_cam && ent == player && fabsf(q[0]) + fabsf(q[1]) < 0.05f) {
 		float body = 2 * atan2f(q[2], q[3]);
 		float lim = player_moving ? move_max : idle_max;
-		float diff = wrap(body - cam_yaw);
+		// standing: limits are centred on the chest; moving: on the entity,
+		// which is the direction Jin moves and attacks in
+		float off = player_moving ? 0 : chest_offset;
+		float diff = wrap(body + off - cam_yaw);
 		if (fabsf(diff) > lim) {
-			float yaw = cam_yaw + (diff > 0 ? lim : -lim);
+			float yaw = cam_yaw + (diff > 0 ? lim : -lim) - off;
 			if (turn_speed > 0) {
 				// turn from where we left the body towards the target at turn_speed
 				LARGE_INTEGER now, freq;

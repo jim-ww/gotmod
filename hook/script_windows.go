@@ -108,6 +108,8 @@ var scriptExports = interp.Exports{
 		// FirstPersonPitch(downDeg, upDeg, driverAngleOff, sign); FirstPersonDriver() = camera driver.
 		"FirstPersonPitch":  reflect.ValueOf(firstPersonPitch),
 		"FirstPersonDriver": reflect.ValueOf(firstPersonDriver),
+		// FirstPersonChest(boneIdx, axisRow, pitchDownSideDeg, sideRefDeg).
+		"FirstPersonChest": reflect.ValueOf(firstPersonChest),
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),
 		"GameDir": reflect.ValueOf(gameDir),

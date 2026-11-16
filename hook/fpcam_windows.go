@@ -3,6 +3,7 @@ package main
 /*
 void fp_init(unsigned long long cam_global_addr, unsigned long long update_world_addr, unsigned long long drv_ret);
 void fp_pitch_config(float down_deg, float up_deg, int angle_off, float sign);
+void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg);
 unsigned long long fp_driver(void);
 void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
@@ -136,6 +137,12 @@ func firstPerson(on bool) error {
 // "up positive"); -1 clamps only the rendered view.
 func firstPersonPitch(downDeg, upDeg float32, angleOff int, sign float32) {
 	C.fp_pitch_config(C.float(downDeg), C.float(upDeg), C.int(angleOff), C.float(sign))
+}
+
+// firstPersonChest sets the chest bone and axis row used as torso direction,
+// and the look-down limit when looking sideRefDeg away from the chest.
+func firstPersonChest(boneIdx, axisRow int, downSideDeg, sideRefDeg float32) {
+	C.fp_chest_config(C.int(boneIdx), C.int(axisRow), C.float(downSideDeg), C.float(sideRefDeg))
 }
 
 func firstPersonDriver() uint64 { return uint64(C.fp_driver()) }

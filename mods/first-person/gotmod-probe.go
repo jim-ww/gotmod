@@ -97,6 +97,7 @@ func apply() {
 	gotmod.FirstPersonConfig(0x278, int(cfg["head_bone"]), float32(cfg["forward"]), float32(cfg["up"]))
 	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]))
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
+	gotmod.FirstPersonChest(int(cfg["chest_bone"]), int(cfg["chest_axis"]), float32(cfg["pitch_down_side"]), float32(cfg["body_idle_max"]))
 }
 
 // logBones dumps, for Jin's first bones, the yaw (degrees) of each matrix
