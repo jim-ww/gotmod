@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,7 +13,7 @@ import (
 )
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
-// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 log angles.
+// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 log bone directions.
 
 const (
 	vkF6     = 0x75
@@ -98,17 +99,37 @@ func apply() {
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
 }
 
-// logAngles dumps the camera driver's angle vectors (debug, F11).
-func logAngles() {
-	d := gotmod.FirstPersonDriver()
-	if d == 0 {
-		gotmod.Log("fp: no driver yet")
-		return
-	}
+// logBones dumps, for Jin's first bones, the yaw (degrees) of each matrix
+// row relative to the entity's facing, to find the chest and its forward
+// axis (debug, F11).
+func logBones() {
 	cam, _ := gotmod.Eval("[exe+1edbe48]")
-	gotmod.Log("fp: driver %x forward.z=%.3f +60: %.4f %.4f %.4f %.4f  +100: %.4f %.4f %.4f %.4f", d, gotmod.ReadF32(cam+0x108),
-		gotmod.ReadF32(d+0x60), gotmod.ReadF32(d+0x64), gotmod.ReadF32(d+0x68), gotmod.ReadF32(d+0x6c),
-		gotmod.ReadF32(d+0x100), gotmod.ReadF32(d+0x104), gotmod.ReadF32(d+0x108), gotmod.ReadF32(d+0x10c))
+	t := gotmod.ReadU64(cam + 0x820)
+	if t == 0 {
+		t = gotmod.ReadU64(cam + 0x808)
+	}
+	bones := gotmod.ReadU64(t + 0x278)
+	ent := math.Atan2(float64(gotmod.ReadF32(t+0x154)), float64(gotmod.ReadF32(t+0x150)))
+	gotmod.Log("fp: entity yaw %.1f, camera yaw %.1f", ent*180/math.Pi,
+		math.Atan2(float64(gotmod.ReadF32(cam+0x104)), float64(gotmod.ReadF32(cam+0x100)))*180/math.Pi)
+	for i := 0; i < 20; i++ {
+		b := bones + uint64(i)*0x40
+		line := fmt.Sprintf("bone %2d z=%7.1f", i, gotmod.ReadF32(b+0x38))
+		for r := 0; r < 3; r++ {
+			x := float64(gotmod.ReadF32(b + uint64(r)*16))
+			y := float64(gotmod.ReadF32(b + uint64(r)*16 + 4))
+			z := float64(gotmod.ReadF32(b + uint64(r)*16 + 8))
+			yaw := (math.Atan2(y, x) - ent) * 180 / math.Pi
+			for yaw > 180 {
+				yaw -= 360
+			}
+			for yaw < -180 {
+				yaw += 360
+			}
+			line += fmt.Sprintf("  r%d yaw=%6.1f z=%5.2f", r, yaw, z)
+		}
+		gotmod.Log("fp: %s", line)
+	}
 }
 
 func setEnabled(want bool) {
@@ -157,5 +178,5 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	gotmod.OnKey(vkF11, logAngles)
+	gotmod.OnKey(vkF11, logBones)
 }
