@@ -13,7 +13,8 @@ import (
 )
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
-// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 log bone directions.
+// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 record camera driver (debug),
+// End toggle body follow (debug).
 
 const (
 	vkF6     = 0x75
@@ -22,6 +23,7 @@ const (
 	vkInsert = 0x2d
 	vkDelete = 0x2e
 	vkF11    = 0x7a
+	vkEnd    = 0x23
 )
 
 var (
@@ -29,6 +31,7 @@ var (
 	cfg     = map[string]float64{}
 	lines   []string // original file, to keep comments when saving
 	on      bool
+	body    = true // End toggles body follow (debug)
 )
 
 func load() {
@@ -100,37 +103,63 @@ func apply() {
 	gotmod.FirstPersonChest(int(cfg["chest_bone"]), int(cfg["chest_axis"]), float32(cfg["pitch_down_side"]), float32(cfg["body_idle_max"]))
 }
 
-// logBones dumps, for Jin's first bones, the yaw (degrees) of each matrix
-// row relative to the entity's facing, to find the chest and its forward
-// axis (debug, F11).
-func logBones() {
-	cam, _ := gotmod.Eval("[exe+1edbe48]")
-	t := gotmod.ReadU64(cam + 0x820)
-	if t == 0 {
-		t = gotmod.ReadU64(cam + 0x808)
+// record samples the camera driver and the player entity for 10 s and
+// logs flag-like 4-byte fields (few distinct values) that changed, as a
+// time series (debug, F11): press it, then do a stealth kill.
+func record() {
+	d := gotmod.FirstPersonDriver()
+	cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
+	p := gotmod.ReadU64(cam + 0x820)
+	if p == 0 {
+		p = gotmod.ReadU64(cam + 0x808)
 	}
-	bones := gotmod.ReadU64(t + 0x278)
-	ent := math.Atan2(float64(gotmod.ReadF32(t+0x154)), float64(gotmod.ReadF32(t+0x150)))
-	gotmod.Log("fp: entity yaw %.1f, camera yaw %.1f", ent*180/math.Pi,
-		math.Atan2(float64(gotmod.ReadF32(cam+0x104)), float64(gotmod.ReadF32(cam+0x100)))*180/math.Pi)
-	for i := 0; i < 20; i++ {
-		b := bones + uint64(i)*0x40
-		line := fmt.Sprintf("bone %2d z=%7.1f", i, gotmod.ReadF32(b+0x38))
-		for r := 0; r < 3; r++ {
-			x := float64(gotmod.ReadF32(b + uint64(r)*16))
-			y := float64(gotmod.ReadF32(b + uint64(r)*16 + 4))
-			z := float64(gotmod.ReadF32(b + uint64(r)*16 + 8))
-			yaw := (math.Atan2(y, x) - ent) * 180 / math.Pi
-			for yaw > 180 {
-				yaw -= 360
+	if d == 0 || p == 0 {
+		gotmod.Log("fp: no driver/player yet")
+		return
+	}
+	gotmod.Log("fp: recording driver %x player %x for 10 s", d, p)
+	recordRegions(map[string][2]uint64{"drv": {d, 0x800}, "ply": {p, 0x1000}})
+}
+
+func recordRegions(regions map[string][2]uint64) {
+	const n, every = 100, 100 // samples, ms
+	samples := map[string][][]byte{}
+	for i := 0; i < n; i++ {
+		for name, r := range regions {
+			if b := gotmod.Read(r[0], int(r[1])); b != nil {
+				samples[name] = append(samples[name], b)
 			}
-			for yaw < -180 {
-				yaw += 360
-			}
-			line += fmt.Sprintf("  r%d yaw=%6.1f z=%5.2f", r, yaw, z)
 		}
-		gotmod.Log("fp: %s", line)
+		gotmod.Sleep(every)
 	}
+	for name, ss := range samples {
+		if len(ss) < 2 {
+			continue
+		}
+		shown := 0
+		for off := 0; off+4 <= len(ss[0]) && shown < 60; off += 4 {
+			distinct := map[string]bool{}
+			for _, smp := range ss {
+				distinct[string(smp[off:off+4])] = true
+			}
+			if len(distinct) < 2 || len(distinct) > 6 {
+				continue
+			}
+			shown++
+			line := fmt.Sprintf("%s+%03x:", name, off)
+			for i := 0; i < len(ss); i += 2 {
+				v := uint32(ss[i][off]) | uint32(ss[i][off+1])<<8 | uint32(ss[i][off+2])<<16 | uint32(ss[i][off+3])<<24
+				f := math.Float32frombits(v)
+				if v != 0 && (f > 1e6 || f < -1e6 || (f < 1e-6 && f > -1e-6)) {
+					line += fmt.Sprintf(" #%d", v)
+				} else {
+					line += fmt.Sprintf(" %.3g", f)
+				}
+			}
+			gotmod.Log("fp: %s", line)
+		}
+	}
+	gotmod.Log("fp: recording done")
 }
 
 func setEnabled(want bool) {
@@ -179,5 +208,12 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	gotmod.OnKey(vkF11, logBones)
+	gotmod.OnKey(vkF11, func() { go record() })
+	gotmod.OnKey(vkEnd, func() {
+		body = !body
+		if err := gotmod.FirstPersonBody(on && body, float32(cfg["body_idle_max"]), float32(cfg["body_move_max"]), float32(cfg["body_turn_speed"])); err != nil {
+			gotmod.Log("fp: %v", err)
+		}
+		gotmod.Log("fp: body follow=%v", body)
+	})
 }
