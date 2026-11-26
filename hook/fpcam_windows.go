@@ -8,6 +8,7 @@ unsigned long long fp_driver(void);
 void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
 void fp_eye_config(float x, float y, float z, float blend);
+void fp_hide_config(int a, int b);
 void *fp_entry(void);
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
@@ -157,6 +158,10 @@ func firstPersonView(fovDeg, nearCm float32) { C.fp_view_config(C.float(fovDeg),
 func firstPersonEye(x, y, z, blend float32) {
 	C.fp_eye_config(C.float(x), C.float(y), C.float(z), C.float(blend))
 }
+
+// firstPersonHide collapses up to two bones (the head) each frame after
+// the camera has used them; -1 = none.
+func firstPersonHide(a, b int) { C.fp_hide_config(C.int(a), C.int(b)) }
 
 func firstPersonConfig(bonesOff, boneIdx int, fwd, up float32) {
 	C.fp_config(C.int(bonesOff), C.int(boneIdx), C.float(fwd), C.float(up))

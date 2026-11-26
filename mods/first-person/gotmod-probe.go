@@ -17,7 +17,7 @@ import (
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
 // Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 mark a moment for the debug recorder,
-// Home hide-head test, End toggle body follow (debug).
+// Home calibrate the eye point, End toggle body follow (debug).
 
 const (
 	vkF6     = 0x75
@@ -180,34 +180,6 @@ func calibrateEye() {
 	gotmod.Log("fp: eye at %g %g %g in the head frame", cfg["eye_x"], cfg["eye_y"], cfg["eye_z"])
 }
 
-// hideHeadTest repeatedly shrinks the head bones' rotation rows, keeping
-// their position, to see whether the head mesh follows (debug, Home).
-var hideHead bool
-
-func hideHeadTest() {
-	hideHead = !hideHead
-	gotmod.Log("fp: hide head test=%v", hideHead)
-	g := os.Getenv("GOTMOD_FP_GEN")
-	for hideHead && os.Getenv("GOTMOD_FP_GEN") == g {
-		p := player()
-		bones := gotmod.ReadU64(p + 0x278)
-		if p != 0 && bones != 0 {
-			for _, i := range []uint64{18, 19} {
-				m := gotmod.Read(bones+i*0x40, 0x30)
-				if m == nil {
-					continue
-				}
-				for j := 0; j < 12; j++ {
-					v := math.Float32frombits(binary.LittleEndian.Uint32(m[4*j:])) * 0.01
-					binary.LittleEndian.PutUint32(m[4*j:], math.Float32bits(v))
-				}
-				gotmod.Write(bones+i*0x40, m)
-			}
-		}
-		gotmod.Sleep(1)
-	}
-}
-
 func dot(a, b [3]float64) float64 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
 func norm(a [3]float64) float64   { return math.Sqrt(dot(a, a)) }
 func scale(a [3]float64, k float64) [3]float64 {
@@ -306,6 +278,11 @@ func apply() {
 	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]))
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
 	gotmod.FirstPersonEye(float32(cfg["eye_x"]), float32(cfg["eye_y"]), float32(cfg["eye_z"]), float32(cfg["eye_blend"]))
+	if cfg["hide_head"] != 0 {
+		gotmod.FirstPersonHide(int(cfg["head_bone"]), int(cfg["hide_extra_bone"]))
+	} else {
+		gotmod.FirstPersonHide(-1, -1)
+	}
 	gotmod.FirstPersonChest(int(cfg["chest_bone"]), int(cfg["chest_axis"]), float32(cfg["pitch_down_side"]), float32(cfg["body_idle_max"]))
 }
 
@@ -338,7 +315,7 @@ func adjust(key string, delta, lo, hi float64) func() {
 
 func main() {
 	load()
-	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4, "eye_blend": 0}
+	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4, "eye_blend": 0, "hide_head": 1, "hide_extra_bone": 19}
 	for k, v := range defaults {
 		if _, ok := cfg[k]; !ok {
 			cfg[k] = v
@@ -364,7 +341,7 @@ func main() {
 	go recorder()
 	go watchKill()
 	gotmod.OnKey(vkF11, mark)
-	gotmod.OnKey(vkHome, func() { go hideHeadTest() })
+	gotmod.OnKey(vkHome, calibrateEye)
 	gotmod.OnKey(vkEnd, func() {
 		body = !body
 		syncBody()
