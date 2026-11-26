@@ -190,17 +190,33 @@ static void shrink_bones(float *bones, int first, int last) {
 
 // sink_bones moves bones first..last 50 m down: meshes skinned with dual
 // quaternions drop the scale shrink_bones applies, so the face survives it
-static void sink_bones(float *bones, int first, int last) {
+static void sink_bones(float *bones, int first, int last, const float *d) {
 	for (int i = first; i <= last; i++)
-		bones[16 * i + 14] -= 5000.f;
+		for (int k = 0; k < 3; k++)
+			bones[16 * i + 12 + k] += d[k];
 }
 
-// sink_face sinks the bones first..last of arr (n bones from index off)
-// that lie within 18 cm of the head bone; farther ones belong to clothes
-// (collar, hood), which tear when sunk. Bones already sunk are far away,
-// so it is idempotent. log: record the bones left out (debug).
+#define CHEST_BONE 11
+
+// head_delta returns in d the move from the head bone to the chest bone in
+// arr's space: sunk there, what the head drags along (neck skin) stays
+// inside the torso.
+static int head_delta(const float *arr, int off, int n, float *d) {
+	int h = bone_idx - off, c = CHEST_BONE - off;
+	if (h < 0 || h >= n || c < 0)
+		return 0;
+	for (int k = 0; k < 3; k++)
+		d[k] = arr[16 * c + 12 + k] - arr[16 * h + 12 + k];
+	float l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+	return l > 5.f * 5.f && l < 100.f * 100.f;
+}
+
+// sink_face moves by dv the bones first..last of arr (n bones from index
+// off) within 25 cm of the head bone and not below its joint; others belong
+// to clothes (collar, neck), which tear when moved. log: record the bones
+// left out (debug).
 static float face_far[656];
-static void sink_face(float *arr, int off, int first, int last, int n, int log) {
+static void sink_face(float *arr, int off, int first, int last, int n, const float *dv, int log) {
 	int h = bone_idx - off;
 	if (h < 0 || h >= n)
 		return;
@@ -210,7 +226,7 @@ static void sink_face(float *arr, int off, int first, int last, int n, int log) 
 	const float *hp = arr + 16 * h + 12, *np = arr + 16 * nk + 12;
 	float up[3] = {hp[0] - np[0], hp[1] - np[1], hp[2] - np[2]};
 	float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
-	if (ul < 1 || ul > 1000) // < 1: no pose yet; > 1000: the head is sunk already
+	if (ul < 1)
 		return;
 	for (int i = first < 0 ? 0 : first; i <= last && i < n; i++) {
 		if (i == h)
@@ -220,58 +236,79 @@ static void sink_face(float *arr, int off, int first, int last, int n, int log) 
 		float d = sqrtf(dx * dx + dy * dy + dz * dz);
 		float a = (dx * up[0] + dy * up[1] + dz * up[2]) / ul; // height above the head joint
 		if (d < 25.f && a > -5.f)
-			sink_bones(arr, i, i);
+			sink_bones(arr, i, i, dv);
 		else if (log && off + i < 656 && d < 1000)
 			face_far[off + i] = a;
 	}
 }
 
-// sink_head sinks the head bone itself (hair and anything else bound to
-// it), unless already sunk; the camera uses head_real instead.
-static void sink_head(float *arr, int off, int n) {
-	int h = bone_idx - off, nk = 15 - off;
-	if (h < 0 || h >= n || nk < 0)
-		return;
-	const float *hp = arr + 16 * h + 12, *np = arr + 16 * nk + 12;
-	float dx = hp[0] - np[0], dy = hp[1] - np[1], dz = hp[2] - np[2];
-	if (dx * dx + dy * dy + dz * dz < 1000.f * 1000.f)
-		sink_bones(arr, h, h);
+// sink_head moves the head bone itself (hair and anything else bound to
+// it); the camera uses head_real instead.
+static void sink_head(float *arr, int off, int n, const float *dv) {
+	int h = bone_idx - off;
+	if (h >= 0 && h < n)
+		sink_bones(arr, h, h, dv);
 }
 
 // head_real is the player's head bone in world space before sinking, for
 // the camera; head_real_at is when it was taken.
 static float head_real[16];
 static volatile DWORD head_real_at;
+// set by the model pose hook for the pose call in progress on this thread
+static __thread float hook_d[3], hook_h[3], hook_chest[3];
+static __thread int hook_valid;
+static volatile int parent_conv = -1; // see parent_apply; -1 = unknown, the head is not sunk
+static void parent_apply(const float *P, int conv, const float *v, int point, float *out);
 
 // save_head stores the world head bone of out (n bones from index off),
 // undoing the sink: model z -5000 moves the world bone by -5000 times the
 // parent's z axis, a row or a column of the matrix at ctx depending on the
 // convention; the right one puts the head next to the neck.
 static void save_head(const char *ctx, const float *out, int off, int n) {
-	int h = bone_idx - off, nk = 15 - off;
-	if (h < 0 || h >= n || nk < 0)
+	int h = bone_idx - off, c = CHEST_BONE - off;
+	if (h < 0 || h >= n || c < 0 || !hook_valid || parent_conv < 0)
 		return;
-	const float *hp = out + 16 * h, *np = out + 16 * nk + 12, *pm = (const float *)ctx;
-	float m[16];
-	memcpy(m, hp, sizeof m);
-	float dx = m[12] - np[0], dy = m[13] - np[1], dz = m[14] - np[2];
-	if (dx * dx + dy * dy + dz * dz > 1000.f * 1000.f) {
-		float row[3] = {pm[8], pm[9], pm[10]}, col[3] = {pm[2], pm[6], pm[10]}, best = 1e30f;
-		for (int c = 0; c < 2; c++) {
-			const float *v = c ? col : row;
-			float t[3] = {m[12] + 5000 * v[0], m[13] + 5000 * v[1], m[14] + 5000 * v[2]};
-			float d = (t[0] - np[0]) * (t[0] - np[0]) + (t[1] - np[1]) * (t[1] - np[1]) + (t[2] - np[2]) * (t[2] - np[2]);
-			if (d < best) {
-				best = d;
-				memcpy(head_real + 12, t, 12);
-			}
-		}
-		if (best > 100.f * 100.f)
-			return;
-	} else
-		memcpy(head_real + 12, m + 12, 12);
+	// the sunk head sits on the chest: real = chest - R d
+	float rd[3];
+	parent_apply((const float *)ctx, parent_conv, hook_d, 0, rd);
+	const float *m = out + 16 * h, *ch = out + 16 * c + 12;
 	memcpy(head_real, m, 12 * 4);
+	for (int k = 0; k < 3; k++)
+		head_real[12 + k] = ch[k] - rd[k];
 	head_real_at = GetTickCount();
+}
+
+// parent_apply maps the model-space vector v (with the translation when
+// point) to world space by the parent matrix P, conv 0 = row vectors
+// (translation P[12..14]), 1 = column vectors (P[3], P[7], P[11]).
+static void parent_apply(const float *P, int conv, const float *v, int point, float *out) {
+	for (int j = 0; j < 3; j++)
+		out[j] = conv == 0 ? v[0] * P[j] + v[1] * P[4 + j] + v[2] * P[8 + j] + (point ? P[12 + j] : 0)
+				   : P[4 * j] * v[0] + P[4 * j + 1] * v[1] + P[4 * j + 2] * v[2] + (point ? P[4 * j + 3] : 0);
+}
+
+// find_conv sets parent_conv from where the parent matrix puts the model
+// chest compared to the world chest.
+static void find_conv(const char *ctx, const float *out, int off, int n) {
+	int c = CHEST_BONE - off;
+	if (c < 0 || c >= n || !hook_valid)
+		return;
+	const float *w = out + 16 * c + 12;
+	int best = -1;
+	float bd = 5.f * 5.f;
+	for (int conv = 0; conv < 2; conv++) {
+		float p[3];
+		parent_apply((const float *)ctx, conv, hook_chest, 1, p);
+		float d = (p[0] - w[0]) * (p[0] - w[0]) + (p[1] - w[1]) * (p[1] - w[1]) + (p[2] - w[2]) * (p[2] - w[2]);
+		if (d < bd) {
+			bd = d;
+			best = conv;
+		}
+	}
+	if (best != parent_conv) {
+		plog("parent matrix convention: %d", best);
+		parent_conv = best;
+	}
 }
 
 static void log_face_far(void) {
@@ -766,6 +803,7 @@ static int player_range(char *ctx, int *first, int *last) {
 unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	char *outer = pose_ctx;
 	pose_ctx = ctx;
+	hook_valid = 0;
 	unsigned long long r = pose_orig(ctx, a, b, c);
 	pose_ctx = outer;
 	InterlockedIncrement(&pose_calls);
@@ -820,17 +858,24 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	int first = hide_first - off < 0 ? 0 : hide_first - off;
 	int last = hide_last - off < n - 1 ? hide_last - off : n - 1;
 	if (first <= last) {
+		// world bones come from the model pose the hook already moved
 		shrink_bones((float *)out + 16 * first, 0, last - first);
-		sink_face((float *)out, off, first, last, n, 0);
+		find_conv(ctx, (float *)out, off, n);
 		save_head(ctx, (float *)out, off, n);
-		sink_head((float *)out, off, n);
-		// model-space pose kept by the character (likely what is skinned)
+		// model-space pose kept by the character, unless a copy of the
+		// hook's
 		float *model = *(float **)(ctx + 0xa8);
 		if (model) {
 			InterlockedIncrement(&pose_model);
 			shrink_bones(model + 16 * first, 0, last - first);
-			sink_face(model, off, first, last, n, 0);
-			sink_head(model, off, n);
+			int h = bone_idx - off;
+			float dv[3];
+			if (!(hook_valid && h >= 0 && h < n && !memcmp(model + 16 * h + 12, hook_h, 12)) &&
+			    head_delta(model, off, n, dv)) {
+				sink_face(model, off, first, last, n, dv, 0);
+				if (parent_conv >= 0)
+					sink_head(model, off, n, dv);
+			}
 			player_model = model;
 			model_first = first;
 			model_last = last;
@@ -897,8 +942,18 @@ unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, un
 	if (i == 0 && a && pose_ctx && player_range(pose_ctx, &first, &last)) {
 		InterlockedIncrement(&model_pose_hits);
 		shrink_bones((float *)a, first, last);
-		int off = (int)((*(DWORD64 *)(pose_ctx + 0x98) - player_bones) / 0x40);
-		sink_face((float *)a, off, first, last, *(int *)(pose_ctx + 0xf8), 1);
+		int off = (int)((*(DWORD64 *)(pose_ctx + 0x98) - player_bones) / 0x40), n = *(int *)(pose_ctx + 0xf8);
+		float *m = (float *)a, dv[3];
+		int h = bone_idx - off;
+		if (head_delta(m, off, n, dv)) {
+			memcpy(hook_chest, m + 16 * (CHEST_BONE - off) + 12, 12);
+			sink_face(m, off, first, last, n, dv, 1);
+			if (parent_conv >= 0)
+				sink_head(m, off, n, dv);
+			memcpy(hook_d, dv, 12);
+			memcpy(hook_h, m + 16 * h + 12, 12);
+			hook_valid = 1;
+		}
 		log_face_far();
 	}
 	if (i == 0 && a && pose_ctx && player_bones && hide_first >= 0 && fp_enabled && gameplay_cam) {
@@ -907,9 +962,6 @@ unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, un
 		{
 			int off = (int)((out - pb) / 0x40), n = *(int *)(pose_ctx + 0xf8);
 			shrink_extra((float *)a, off, n);
-			for (unsigned k = 0; k < sizeof hide_extra / sizeof hide_extra[0]; k++)
-				sink_face((float *)a, off, hide_extra[k] - off, hide_extra[k] - off, n, 1);
-			sink_head((float *)a, off, n);
 		}
 	}
 	return r;
