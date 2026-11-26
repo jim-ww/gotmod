@@ -81,6 +81,10 @@ static float eye_blend;
 static int hide_first = -1, hide_last = -1;
 static volatile DWORD64 player_bones; // bone array of the followed character
 static volatile float head_pos[3];    // its head bone, from the camera path
+static volatile float player_pos[3];  // its position (entity +0x120)
+static volatile LONG rooted_calls, rooted_hidden; // other skeletons rooted at the player
+static volatile int rooted_n;
+static volatile int player_n = 656;
 static float *volatile player_model; // model-space pose of the player's head part
 static volatile int model_first, model_last, model_off;
 
@@ -207,6 +211,8 @@ static void check_rewrites(DWORD64 bones) {
 		list[k] = 0;
 		plog("%s: %d of %d hidden bones rewritten:%s", pass == 0 ? "world" : "model", count, hi - lo + 1, list);
 	}
+	plog("other skeletons rooted at the player: %ld calls/s, last %d bones, %ld bones hidden/s", InterlockedExchange(&rooted_calls, 0),
+	     rooted_n, InterlockedExchange(&rooted_hidden, 0));
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -253,6 +259,9 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 			QueryPerformanceCounter(&now);
 			QueryPerformanceFrequency(&freq);
 			if (safe_read(tgt + 0x120, p, sizeof p)) {
+				player_pos[0] = p[0];
+				player_pos[1] = p[1];
+				player_pos[2] = p[2];
 				double dt = (double)(now.QuadPart - last_t.QuadPart) / (double)freq.QuadPart;
 				float mx = p[0] - last_pos[0], my = p[1] - last_pos[1];
 				if (dt > 0 && dt < 0.5)
@@ -426,10 +435,33 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	int n = *(int *)(ctx + 0xf8);
 	if (!out || !pb || hide_first < 0 || !fp_enabled || !gameplay_cam || n <= 0)
 		return r;
-	if (out < pb || (out - pb) % 0x40) {
+	// player_n: bones in the player's array, from the call that writes it
+	// from the start
+	if (out == pb)
+		player_n = n;
+	if (out < pb || (out - pb) % 0x40 || (out - pb) / 0x40 >= (DWORD64)player_n) {
 		// a separate skeleton rooted at the player's head (mask, hair):
 		// hide all of it. The root matrix is ctx+0..0x40, position at +0x30.
 		const float *root = (const float *)(ctx + 0x30);
+		float px = root[0] - player_pos[0], py = root[1] - player_pos[1], pz = root[2] - player_pos[2];
+		if (px * px + py * py + pz * pz < 30.f * 30.f) {
+			// another skeleton of the player (head model, clothes): hide
+			// its bones near the head
+			float *w = (float *)out, *model = *(float **)(ctx + 0xa8);
+			InterlockedIncrement(&rooted_calls);
+			rooted_n = n;
+			for (int i = 0; i < n; i++) {
+				float *t = w + 16 * i + 12;
+				float dx = t[0] - head_pos[0], dy = t[1] - head_pos[1], dz = t[2] - head_pos[2];
+				if (dx * dx + dy * dy + dz * dz < 20.f * 20.f && dz > -8) {
+					InterlockedIncrement(&rooted_hidden);
+					shrink_bones(w, i, i);
+					if (model)
+						shrink_bones(model, i, i);
+				}
+			}
+			return r;
+		}
 		float dx = root[0] - head_pos[0], dy = root[1] - head_pos[1], dz = root[2] - head_pos[2];
 		if (dx * dx + dy * dy + dz * dz < 25.f * 25.f) {
 			InterlockedIncrement(&pose_attach);
