@@ -88,6 +88,8 @@ static volatile LONG rooted_calls, rooted_hidden; // other skeletons rooted at t
 static volatile int rooted_n;
 static volatile int player_n = 656;
 static volatile LONG model_pose_hits; // model pose hook calls for the player
+static volatile LONG model_pose_calls; // all model pose hook calls (debug)
+static volatile unsigned long long model_pose_sample[3]; // last rcx, rdx, r8 (debug)
 static float *volatile player_model; // model-space pose of the player's head part
 static volatile int model_first, model_last, model_off;
 
@@ -217,6 +219,9 @@ static void check_rewrites(DWORD64 bones) {
 	plog("other skeletons rooted at the player: %ld calls/s, last %d bones, %ld bones hidden/s; model pose hook hits %ld/s",
 	     InterlockedExchange(&rooted_calls, 0), rooted_n, InterlockedExchange(&rooted_hidden, 0),
 	     InterlockedExchange(&model_pose_hits, 0));
+	plog("model pose hook: %ld calls/s, last rcx=%llx rdx=%llx r8=%llx; player model %p (off %d, %d..%d)",
+	     InterlockedExchange(&model_pose_calls, 0), model_pose_sample[0], model_pose_sample[1], model_pose_sample[2],
+	     (void *)player_model, model_off, model_first, model_last);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -432,8 +437,29 @@ static volatile LONG pose_calls, pose_hits, pose_model, pose_attach;
 
 // fp_pose hides the part of first..last that this call wrote; the output
 // may start partway into the player's bone array (the face rig).
+// pose_ctx is the pose call in progress on this thread, for hooks inside it.
+static __thread char *pose_ctx;
+
+// player_range returns whether ctx poses part of the player's head bones
+// and that part as indices into ctx's arrays.
+static int player_range(char *ctx, int *first, int *last) {
+	DWORD64 out = *(DWORD64 *)(ctx + 0x98), pb = player_bones;
+	int n = *(int *)(ctx + 0xf8);
+	if (!out || !pb || hide_first < 0 || !fp_enabled || !gameplay_cam || n <= 0)
+		return 0;
+	if (out < pb || (out - pb) % 0x40 || (out - pb) / 0x40 >= (DWORD64)player_n)
+		return 0;
+	int off = (int)((out - pb) / 0x40);
+	*first = hide_first - off < 0 ? 0 : hide_first - off;
+	*last = hide_last - off < n - 1 ? hide_last - off : n - 1;
+	return *first <= *last;
+}
+
 unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
+	char *outer = pose_ctx;
+	pose_ctx = ctx;
 	unsigned long long r = pose_orig(ctx, a, b, c);
+	pose_ctx = outer;
 	InterlockedIncrement(&pose_calls);
 	DWORD64 out = *(DWORD64 *)(ctx + 0x98), pb = player_bones;
 	int n = *(int *)(ctx + 0xf8);
@@ -543,9 +569,18 @@ typedef unsigned long long (*fn4)(unsigned long long, unsigned long long, unsign
 unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,
 			   void *orig) {
 	unsigned long long r = ((fn4)orig)(a, b, c, d);
-	if (i == 0 && a && (float *)a == player_model && hide_first >= 0 && fp_enabled && gameplay_cam) {
+	if (i == 0) {
+		InterlockedIncrement(&model_pose_calls);
+		model_pose_sample[0] = a;
+		model_pose_sample[1] = b;
+		model_pose_sample[2] = c;
+	}
+	// the model pose for the player's pose call in progress: rcx is its
+	// output, indexed like the pose call's bones
+	int first, last;
+	if (i == 0 && a && pose_ctx && player_range(pose_ctx, &first, &last)) {
 		InterlockedIncrement(&model_pose_hits);
-		shrink_bones(player_model, model_first, model_last);
+		shrink_bones((float *)a, first, last);
 	}
 	return r;
 }
