@@ -37,6 +37,12 @@ static volatile int gameplay_cam;
 static int chest_idx = 11, chest_axis = 2;
 static volatile float chest_offset; // chest yaw - entity yaw
 static volatile float chest_yaw;
+// eye point in the head bone's frame; eye_blend 0 = offset along the view
+// (fwd_off/up_off), 1 = fixed to the head, so head swings can't sweep the
+// skull over the camera
+static float eye_local[3];
+static float eye_blend;
+
 static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
 static float side_ref = 1.2217f;           // 70 degrees
 
@@ -147,9 +153,26 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 			// only trust a head within 20 m of where the game put the camera
 			float dx = h[0] - t[12], dy = h[1] - t[13], dz = h[2] - t[14];
 			if (dx * dx + dy * dy + dz * dz < 2000.f * 2000.f) {
-				t[12] = h[0] + t[0] * fwd_off;
-				t[13] = h[1] + t[1] * fwd_off;
-				t[14] = h[2] + t[2] * fwd_off + up_off;
+				float pos[3] = {h[0] + t[0] * fwd_off, h[1] + t[1] * fwd_off, h[2] + t[2] * fwd_off + up_off};
+				float r[12];
+				if (eye_blend > 0 && safe_read(bones + (DWORD64)bone_idx * 0x40, r, sizeof r)) {
+					// eye = head + sum(local[k] * unit row k)
+					float eye[3] = {h[0], h[1], h[2]};
+					int ok = 1;
+					for (int k = 0; k < 3 && ok; k++) {
+						float *row = r + 4 * k;
+						float l = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+						ok = l > 0.5f && l < 2;
+						for (int j = 0; j < 3 && ok; j++)
+							eye[j] += row[j] / l * eye_local[k];
+					}
+					if (ok)
+						for (int j = 0; j < 3; j++)
+							pos[j] += (eye[j] - pos[j]) * eye_blend;
+				}
+				t[12] = pos[0];
+				t[13] = pos[1];
+				t[14] = pos[2];
 			}
 		}
 	}
@@ -178,6 +201,13 @@ void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg)
 	chest_axis = axis;
 	pitch_down_side = down_side_deg * 3.14159265f / 180;
 	side_ref = side_ref_deg > 1 ? side_ref_deg * 3.14159265f / 180 : 1.2217f;
+}
+
+void fp_eye_config(float x, float y, float z, float blend) {
+	eye_local[0] = x;
+	eye_local[1] = y;
+	eye_local[2] = z;
+	eye_blend = clampf(blend, 0, 1);
 }
 
 void fp_pitch_config(float down_deg, float up_deg, int angle_off, float sign) {

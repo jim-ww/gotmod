@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,7 +17,7 @@ import (
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
 // Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 mark a moment for the debug recorder,
-// End toggle body follow (debug).
+// Home calibrate the eye point, End toggle body follow (debug).
 
 const (
 	vkF6     = 0x75
@@ -26,6 +27,7 @@ const (
 	vkDelete = 0x2e
 	vkF11    = 0x7a
 	vkEnd    = 0x23
+	vkHome   = 0x24
 )
 
 var (
@@ -138,6 +140,37 @@ func watchKill() {
 	}
 }
 
+// calibrateEye stores where the camera is now, in the head bone's frame,
+// and fixes the camera there (Home). Stand still and look straight ahead.
+func calibrateEye() {
+	p := player()
+	cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
+	if p == 0 || cam == 0 || !on {
+		gotmod.Log("fp: calibrate: first person is off")
+		return
+	}
+	bones := gotmod.ReadU64(p + 0x278)
+	m := gotmod.Read(bones+uint64(cfg["head_bone"])*0x40, 0x40)
+	c := gotmod.Read(cam+0x130, 12)
+	if bones == 0 || m == nil || c == nil {
+		gotmod.Log("fp: calibrate: no head bone")
+		return
+	}
+	f := func(b []byte, i int) float64 {
+		return float64(math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:])))
+	}
+	d := [3]float64{f(c, 0) - f(m, 12), f(c, 1) - f(m, 13), f(c, 2) - f(m, 14)}
+	for k, key := range []string{"eye_x", "eye_y", "eye_z"} {
+		row := [3]float64{f(m, 4*k), f(m, 4*k+1), f(m, 4*k+2)}
+		l := math.Sqrt(row[0]*row[0] + row[1]*row[1] + row[2]*row[2])
+		cfg[key] = math.Round((d[0]*row[0]+d[1]*row[1]+d[2]*row[2])/l*10) / 10
+	}
+	cfg["eye_blend"] = 1
+	apply()
+	save()
+	gotmod.Log("fp: eye at %g %g %g in the head frame", cfg["eye_x"], cfg["eye_y"], cfg["eye_z"])
+}
+
 func pad(b []byte, n int) []byte {
 	if len(b) == n {
 		return b
@@ -228,6 +261,7 @@ func apply() {
 	gotmod.FirstPersonConfig(0x278, int(cfg["head_bone"]), float32(cfg["forward"]), float32(cfg["up"]))
 	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]))
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
+	gotmod.FirstPersonEye(float32(cfg["eye_x"]), float32(cfg["eye_y"]), float32(cfg["eye_z"]), float32(cfg["eye_blend"]))
 	gotmod.FirstPersonChest(int(cfg["chest_bone"]), int(cfg["chest_axis"]), float32(cfg["pitch_down_side"]), float32(cfg["body_idle_max"]))
 }
 
@@ -260,7 +294,7 @@ func adjust(key string, delta, lo, hi float64) func() {
 
 func main() {
 	load()
-	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4}
+	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4, "eye_blend": 0}
 	for k, v := range defaults {
 		if _, ok := cfg[k]; !ok {
 			cfg[k] = v
@@ -286,6 +320,7 @@ func main() {
 	go recorder()
 	go watchKill()
 	gotmod.OnKey(vkF11, mark)
+	gotmod.OnKey(vkHome, calibrateEye)
 	gotmod.OnKey(vkEnd, func() {
 		body = !body
 		syncBody()

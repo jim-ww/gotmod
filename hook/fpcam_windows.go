@@ -7,6 +7,7 @@ void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg)
 unsigned long long fp_driver(void);
 void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
+void fp_eye_config(float x, float y, float z, float blend);
 void *fp_entry(void);
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
@@ -150,6 +151,12 @@ func firstPersonDriver() uint64 { return uint64(C.fp_driver()) }
 // firstPersonView sets horizontal FOV (degrees) and near clip (cm) used in
 // first person; 0 keeps the game's value.
 func firstPersonView(fovDeg, nearCm float32) { C.fp_view_config(C.float(fovDeg), C.float(nearCm)) }
+
+// firstPersonEye places the camera at (x, y, z) cm in the head bone's
+// frame, blended with the view-direction offset (blend 0..1, 0 = off).
+func firstPersonEye(x, y, z, blend float32) {
+	C.fp_eye_config(C.float(x), C.float(y), C.float(z), C.float(blend))
+}
 
 func firstPersonConfig(bonesOff, boneIdx int, fwd, up float32) {
 	C.fp_config(C.int(bonesOff), C.int(boneIdx), C.float(fwd), C.float(up))
