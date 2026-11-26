@@ -279,7 +279,7 @@ func apply() {
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
 	gotmod.FirstPersonEye(float32(cfg["eye_x"]), float32(cfg["eye_y"]), float32(cfg["eye_z"]), float32(cfg["eye_blend"]))
 	if cfg["hide_head"] != 0 {
-		gotmod.FirstPersonHide(int(cfg["head_bone"]), int(cfg["hide_extra_bone"]))
+		gotmod.FirstPersonHide(int(cfg["head_bone"]), int(cfg["hide_last_bone"]))
 	} else {
 		gotmod.FirstPersonHide(-1, -1)
 	}
@@ -315,7 +315,7 @@ func adjust(key string, delta, lo, hi float64) func() {
 
 func main() {
 	load()
-	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4, "eye_blend": 0, "hide_head": 1, "hide_extra_bone": 19}
+	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4, "eye_blend": 0, "hide_head": 1, "hide_last_bone": 499}
 	for k, v := range defaults {
 		if _, ok := cfg[k]; !ok {
 			cfg[k] = v

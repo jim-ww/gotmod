@@ -43,9 +43,12 @@ static volatile float chest_yaw;
 static float eye_local[3];
 static float eye_blend;
 
-// hide_bones: bones whose rotation rows are shrunk after the camera has
-// used them, collapsing the head mesh (-1 = unused)
-static int hide_bones[2] = {-1, -1};
+// bones hide_first..hide_last (the head and its face rig) get their
+// rotation rows shrunk after the camera has used them, collapsing the head
+// mesh; hide_first < 0 = off
+#define HIDE_MAX 1024
+static int hide_first = -1, hide_last = -1;
+static float hide_buf[HIDE_MAX * 16];
 
 static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
 static float side_ref = 1.2217f;           // 70 degrees
@@ -126,23 +129,28 @@ static int head_frame(const float *r, float *e) {
 	return 1;
 }
 
-// shrink_bone scales a bone's rotation rows to 0.001 of unit length,
-// keeping its position; idempotent, so frames the game skips stay valid
-// for head_frame.
-static void shrink_bone(DWORD64 bone) {
-	float r[12];
-	if (!safe_read(bone, r, sizeof r))
+// shrink_bones scales the rotation rows of bones first..last to 0.001 of
+// unit length, keeping positions, with one read and one write. Idempotent,
+// so frames the game skips stay valid for head_frame.
+static void shrink_bones(DWORD64 bones, int first, int last) {
+	int n = last - first + 1;
+	if (first < 0 || n <= 0 || n > HIDE_MAX)
 		return;
-	for (int k = 0; k < 3; k++) {
-		float *row = r + 4 * k;
-		float l = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
-		if (l < 1e-6f)
-			return;
-		for (int j = 0; j < 3; j++)
-			row[j] *= 0.001f / l;
-	}
+	DWORD64 at = bones + (DWORD64)first * 0x40;
+	SIZE_T size = (SIZE_T)n * 0x40;
+	if (!safe_read(at, hide_buf, size))
+		return;
+	for (int i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++) {
+			float *row = hide_buf + 16 * i + 4 * k;
+			float l = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+			if (l < 1e-6f)
+				continue;
+			for (int j = 0; j < 3; j++)
+				row[j] *= 0.001f / l;
+		}
 	SIZE_T w;
-	WriteProcessMemory(GetCurrentProcess(), (void *)bone, r, sizeof r, &w);
+	WriteProcessMemory(GetCurrentProcess(), (void *)at, hide_buf, size, &w);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -210,9 +218,7 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[13] = pos[1];
 				t[14] = pos[2];
 			}
-			for (int i = 0; i < 2; i++)
-				if (hide_bones[i] >= 0)
-					shrink_bone(bones + (DWORD64)hide_bones[i] * 0x40);
+			shrink_bones(bones, hide_first, hide_last);
 		}
 	}
 	memcpy(ent + 0x100, t, sizeof t);
@@ -242,9 +248,9 @@ void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg)
 	side_ref = side_ref_deg > 1 ? side_ref_deg * 3.14159265f / 180 : 1.2217f;
 }
 
-void fp_hide_config(int a, int b) {
-	hide_bones[0] = a;
-	hide_bones[1] = b;
+void fp_hide_config(int first, int last) {
+	hide_first = first;
+	hide_last = last;
 }
 
 void fp_eye_config(float x, float y, float z, float blend) {
