@@ -76,7 +76,7 @@ const (
 )
 
 var (
-	gen     = strconv.FormatInt(time.Now().UnixNano(), 10)
+	gen     = gotmod.Generation() // loops stop when F10 loads a new script
 	recMu   sync.Mutex
 	recRing [][]byte
 	recMark = -1 // samples still to take after a mark, -1 = none
@@ -85,7 +85,7 @@ var (
 
 func recorder() {
 	start := time.Now()
-	for os.Getenv("GOTMOD_FP_GEN") == gen {
+	for gotmod.Generation() == gen {
 		gotmod.Sleep(50)
 		d, p := gotmod.FirstPersonDriver(), player()
 		smp := make([]byte, 24, 24+recDrv+recPly)
@@ -123,7 +123,7 @@ func recorder() {
 // (kill_state_off, 0x14b) equals kill_state_val (4, a stealth kill), so the
 // game keeps Jin aligned with the victim.
 func watchKill() {
-	for os.Getenv("GOTMOD_FP_GEN") == gen {
+	for gotmod.Generation() == gen {
 		gotmod.Sleep(15)
 		p := player()
 		want := false
@@ -337,7 +337,6 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	os.Setenv("GOTMOD_FP_GEN", gen) // stops goroutines of the previous script
 	go recorder()
 	go watchKill()
 	gotmod.OnKey(vkF11, mark)

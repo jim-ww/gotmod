@@ -44,11 +44,10 @@ static float eye_local[3];
 static float eye_blend;
 
 // bones hide_first..hide_last (the head and its face rig) get their
-// rotation rows shrunk after the camera has used them, collapsing the head
-// mesh; hide_first < 0 = off
-#define HIDE_MAX 1024
+// rotation rows shrunk right after the game poses them (fp_pose), before
+// skinning, collapsing the head mesh; hide_first < 0 = off
 static int hide_first = -1, hide_last = -1;
-static float hide_buf[HIDE_MAX * 16];
+static volatile DWORD64 player_bones; // bone array of the followed character
 
 static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
 static float side_ref = 1.2217f;           // 70 degrees
@@ -130,27 +129,18 @@ static int head_frame(const float *r, float *e) {
 }
 
 // shrink_bones scales the rotation rows of bones first..last to 0.001 of
-// unit length, keeping positions, with one read and one write. Idempotent,
-// so frames the game skips stay valid for head_frame.
-static void shrink_bones(DWORD64 bones, int first, int last) {
-	int n = last - first + 1;
-	if (first < 0 || n <= 0 || n > HIDE_MAX)
-		return;
-	DWORD64 at = bones + (DWORD64)first * 0x40;
-	SIZE_T size = (SIZE_T)n * 0x40;
-	if (!safe_read(at, hide_buf, size))
-		return;
-	for (int i = 0; i < n; i++)
+// unit length in place, keeping positions. Idempotent, so head_frame can
+// still use a shrunk head bone.
+static void shrink_bones(float *bones, int first, int last) {
+	for (int i = first; i <= last; i++)
 		for (int k = 0; k < 3; k++) {
-			float *row = hide_buf + 16 * i + 4 * k;
+			float *row = bones + 16 * i + 4 * k;
 			float l = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
 			if (l < 1e-6f)
 				continue;
 			for (int j = 0; j < 3; j++)
 				row[j] *= 0.001f / l;
 		}
-	SIZE_T w;
-	WriteProcessMemory(GetCurrentProcess(), (void *)at, hide_buf, size, &w);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -218,7 +208,7 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[13] = pos[1];
 				t[14] = pos[2];
 			}
-			shrink_bones(bones, hide_first, hide_last);
+			player_bones = bones;
 		}
 	}
 	memcpy(ent + 0x100, t, sizeof t);
@@ -375,6 +365,25 @@ void fp_set_near(char *cam, float clip) {
 		clip = near_cm;
 	set_near_orig(cam, clip);
 }
+
+// The game's pose function (exe+b2e750, ctx in rcx) writes a character's
+// world-space bones to [ctx+0x98], [ctx+0xf8] of them. It is detoured
+// here to hide the player's head right after.
+typedef unsigned long long (*pose_fn)(char *ctx, void *a, void *b, void *c);
+static pose_fn pose_orig;
+
+unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
+	unsigned long long r = pose_orig(ctx, a, b, c);
+	float *out = *(float **)(ctx + 0x98);
+	int n = *(int *)(ctx + 0xf8);
+	int last = hide_last < n - 1 ? hide_last : n - 1;
+	if (out && hide_first >= 0 && fp_enabled && gameplay_cam && (DWORD64)out == player_bones)
+		shrink_bones(out, hide_first, last);
+	return r;
+}
+
+void fp_set_pose_trampoline(void *t) { pose_orig = (pose_fn)t; }
+void *fp_pose_entry(void) { return (void *)fp_pose; }
 
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near) {
 	if (set_rot)

@@ -9,6 +9,8 @@ void fp_enable(int on);
 void fp_config(int boff, int idx, float fwd, float up);
 void fp_eye_config(float x, float y, float z, float blend);
 void fp_hide_config(int first, int last);
+void fp_set_pose_trampoline(void *t);
+void *fp_pose_entry(void);
 void *fp_entry(void);
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
@@ -34,6 +36,7 @@ const (
 	rvaSetTargetRot = 0x93df50
 	rvaSetFov       = 0x7ec260
 	rvaSetNearClip  = 0x7ec360
+	rvaPose         = 0xb2e750 // writes a character's world-space bones
 	rvaDriverRet    = 0x674381 // return address of the camera driver's SetTransform call
 )
 
@@ -84,7 +87,12 @@ var (
 	rotDetour  = &detour{rva: rvaSetTargetRot, orig: setTargetRotOrig}
 	fovDetour  = &detour{rva: rvaSetFov, orig: setFovOrig}
 	nearDetour = &detour{rva: rvaSetNearClip, orig: setNearOrig}
+	poseDetour = &detour{rva: rvaPose, orig: poseOrig}
 )
+
+// prologue of the pose function: mov rax,rsp; push rbx; push r12;
+// sub rsp,0b8h; mov [rax+18h],rbp (17 bytes, no rip-relative operands)
+var poseOrig = []byte{0x48, 0x8b, 0xc4, 0x53, 0x41, 0x54, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00, 0x48, 0x89, 0x68, 0x18}
 
 // prologue of SetTargetRotation: mov [rsp+8],rbx; push rdi; sub rsp,70h;
 // cmp byte [rcx+148h],1 (17 bytes, no rip-relative operands)
@@ -100,7 +108,7 @@ func firstPerson(on bool) error {
 	target := base + rvaSetTransform
 	if !on {
 		C.fp_enable(0)
-		for _, d := range []*detour{fovDetour, nearDetour} {
+		for _, d := range []*detour{fovDetour, nearDetour, poseDetour} {
 			if err := d.remove(); err != nil {
 				return err
 			}
@@ -118,12 +126,16 @@ func firstPerson(on bool) error {
 	if err := applyPatch(target, setTransformOrig, jmp); err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
-	for _, d := range []*detour{fovDetour, nearDetour} {
+	for _, d := range []*detour{fovDetour, nearDetour, poseDetour} {
 		if err := d.prepare(); err != nil {
 			return err
 		}
 	}
 	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
+	C.fp_set_pose_trampoline(poseDetour.tramp)
+	if err := poseDetour.install(C.fp_pose_entry()); err != nil {
+		return err
+	}
 	if err := fovDetour.install(C.fp_fov_entry()); err != nil {
 		return err
 	}
