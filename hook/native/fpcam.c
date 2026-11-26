@@ -89,6 +89,7 @@ static volatile int rooted_n;
 static volatile int player_n = 656;
 static volatile LONG model_pose_hits; // model pose hook calls for the player
 static volatile LONG model_pose_calls; // all model pose hook calls (debug)
+static volatile LONG attach_hidden;    // objects near the head hidden via SetTransform (debug)
 static volatile unsigned long long model_pose_sample[3]; // last rcx, rdx, r8 (debug)
 static float *volatile player_model; // model-space pose of the player's head part
 static volatile int model_first, model_last, model_off;
@@ -187,6 +188,233 @@ static void shrink_bones(float *bones, int first, int last) {
 		}
 }
 
+// sink_bones moves bones first..last 50 m down: meshes skinned with dual
+// quaternions drop the scale shrink_bones applies, so the face survives it
+static void sink_bones(float *bones, int first, int last) {
+	for (int i = first; i <= last; i++)
+		bones[16 * i + 14] -= 5000.f;
+}
+
+// sink_face sinks the bones first..last of arr (n bones from index off)
+// that lie within 18 cm of the head bone; farther ones belong to clothes
+// (collar, hood), which tear when sunk. Bones already sunk are far away,
+// so it is idempotent. log: record the bones left out (debug).
+static float face_far[656];
+static void sink_face(float *arr, int off, int first, int last, int n, int log) {
+	int h = bone_idx - off;
+	if (h < 0 || h >= n)
+		return;
+	int nk = 15 - off; // neck bone: up = neck to head
+	if (nk < 0)
+		return;
+	const float *hp = arr + 16 * h + 12, *np = arr + 16 * nk + 12;
+	float up[3] = {hp[0] - np[0], hp[1] - np[1], hp[2] - np[2]};
+	float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+	if (ul < 1 || ul > 1000) // < 1: no pose yet; > 1000: the head is sunk already
+		return;
+	for (int i = first < 0 ? 0 : first; i <= last && i < n; i++) {
+		if (i == h)
+			continue;
+		const float *p = arr + 16 * i + 12;
+		float dx = p[0] - hp[0], dy = p[1] - hp[1], dz = p[2] - hp[2];
+		float d = sqrtf(dx * dx + dy * dy + dz * dz);
+		float a = (dx * up[0] + dy * up[1] + dz * up[2]) / ul; // height above the head joint
+		if (d < 25.f && a > -5.f)
+			sink_bones(arr, i, i);
+		else if (log && off + i < 656 && d < 1000)
+			face_far[off + i] = a;
+	}
+}
+
+// sink_head sinks the head bone itself (hair and anything else bound to
+// it), unless already sunk; the camera uses head_real instead.
+static void sink_head(float *arr, int off, int n) {
+	int h = bone_idx - off, nk = 15 - off;
+	if (h < 0 || h >= n || nk < 0)
+		return;
+	const float *hp = arr + 16 * h + 12, *np = arr + 16 * nk + 12;
+	float dx = hp[0] - np[0], dy = hp[1] - np[1], dz = hp[2] - np[2];
+	if (dx * dx + dy * dy + dz * dz < 1000.f * 1000.f)
+		sink_bones(arr, h, h);
+}
+
+// head_real is the player's head bone in world space before sinking, for
+// the camera; head_real_at is when it was taken.
+static float head_real[16];
+static volatile DWORD head_real_at;
+
+// save_head stores the world head bone of out (n bones from index off),
+// undoing the sink: model z -5000 moves the world bone by -5000 times the
+// parent's z axis, a row or a column of the matrix at ctx depending on the
+// convention; the right one puts the head next to the neck.
+static void save_head(const char *ctx, const float *out, int off, int n) {
+	int h = bone_idx - off, nk = 15 - off;
+	if (h < 0 || h >= n || nk < 0)
+		return;
+	const float *hp = out + 16 * h, *np = out + 16 * nk + 12, *pm = (const float *)ctx;
+	float m[16];
+	memcpy(m, hp, sizeof m);
+	float dx = m[12] - np[0], dy = m[13] - np[1], dz = m[14] - np[2];
+	if (dx * dx + dy * dy + dz * dz > 1000.f * 1000.f) {
+		float row[3] = {pm[8], pm[9], pm[10]}, col[3] = {pm[2], pm[6], pm[10]}, best = 1e30f;
+		for (int c = 0; c < 2; c++) {
+			const float *v = c ? col : row;
+			float t[3] = {m[12] + 5000 * v[0], m[13] + 5000 * v[1], m[14] + 5000 * v[2]};
+			float d = (t[0] - np[0]) * (t[0] - np[0]) + (t[1] - np[1]) * (t[1] - np[1]) + (t[2] - np[2]) * (t[2] - np[2]);
+			if (d < best) {
+				best = d;
+				memcpy(head_real + 12, t, 12);
+			}
+		}
+		if (best > 100.f * 100.f)
+			return;
+	} else
+		memcpy(head_real + 12, m + 12, 12);
+	memcpy(head_real, m, 12 * 4);
+	head_real_at = GetTickCount();
+}
+
+static void log_face_far(void) {
+	static DWORD last;
+	DWORD now = GetTickCount();
+	if (now - last < 3000)
+		return;
+	last = now;
+	char list[2000];
+	int k = 0;
+	for (int i = 0; i < 656; i++)
+		if (face_far[i] != 0 && k < (int)sizeof list - 16) {
+			k += snprintf(list + k, sizeof list - k, " %d(%.1f)", i, face_far[i]);
+			face_far[i] = 0;
+		}
+	list[k] = 0;
+	plog("hidden bones left in place (cm above the head joint):%s", list);
+}
+
+// head bones outside the face rig range (hair and face parts that move
+// rigidly with the head)
+static const short hide_extra[] = {505, 539, 546, 552, 553, 588};
+
+// shrink_extra shrinks the hide_extra bones in arr, which holds n of the
+// player's bones starting at index off.
+static void shrink_extra(float *arr, int off, int n) {
+	for (unsigned k = 0; k < sizeof hide_extra / sizeof hide_extra[0]; k++) {
+		int i = hide_extra[k] - off;
+		if (i >= 0 && i < n) {
+			shrink_bones(arr, i, i);
+		}
+	}
+}
+
+// Memory scan (debug): finds bone matrices (4x4, unit rows, position at
+// +0x30) within 25 cm of the head and above its joint, e.g. a hair
+// skeleton posed outside the player's arrays.
+static float scan_head[3], scan_up[3];
+#define SCAN_MAX 256
+static float *scan_hit[SCAN_MAX];
+static volatile int scan_hits;  // published hits, sunk each frame
+static volatile LONG scan_sunk; // hits still at the head and sunk (debug)
+
+// sink_scanned sinks the scan's hits that are still at the head.
+static void sink_scanned(const float *h) {
+	int n = scan_hits;
+	for (int i = 0; i < n; i++) {
+		float *m = scan_hit[i], t[3];
+		if (!safe_read((DWORD64)(m + 12), t, sizeof t))
+			continue;
+		float dx = t[0] - h[0], dy = t[1] - h[1], dz = t[2] - h[2];
+		if (!(dx * dx + dy * dy + dz * dz < 30.f * 30.f))
+			continue;
+		m[14] -= 5000.f;
+		InterlockedIncrement(&scan_sunk);
+	}
+}
+
+// dump_around logs the bone-like matrices near a hit (debug).
+static void dump_around(char *at) {
+	char list[1500];
+	int k = 0;
+	for (int j = -24; j <= 24; j++) {
+		float m[16];
+		if (!safe_read((DWORD64)(at + 0x40 * j), m, sizeof m))
+			continue;
+		float dx = m[12] - scan_head[0], dy = m[13] - scan_head[1], dz = m[14] - scan_head[2];
+		float d = sqrtf(dx * dx + dy * dy + dz * dz);
+		if (k < (int)sizeof list - 24)
+			k += snprintf(list + k, sizeof list - k, " %d:%.0f", j, d < 100000 ? d : -1);
+	}
+	list[k] = 0;
+	plog("scan: around %p (index: cm from the head):%s", at, list);
+}
+
+static DWORD WINAPI scan_thread(void *unused) {
+	static float buf[1 << 18]; // 1 MB
+	int hits = 0;
+	long long total = 0;
+	DWORD t0 = GetTickCount();
+	MEMORY_BASIC_INFORMATION mi;
+	for (char *a = (char *)0x10000; VirtualQuery(a, &mi, sizeof mi) == sizeof mi; a = (char *)mi.BaseAddress + mi.RegionSize) {
+		if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+		    !(mi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE)))
+			continue;
+		if ((char *)mi.BaseAddress + mi.RegionSize < a)
+			break;
+		for (SIZE_T off = 0; off < mi.RegionSize; off += sizeof buf) {
+			SIZE_T len = mi.RegionSize - off < sizeof buf ? mi.RegionSize - off : sizeof buf, got = 0;
+			char *src = (char *)mi.BaseAddress + off;
+			if (!ReadProcessMemory(GetCurrentProcess(), src, buf, len, &got))
+				continue;
+			total += got;
+			int nf = (int)(got / 4);
+			for (int i = 0; i + 16 <= nf; i += 4) {
+				const float *m = buf + i, *t = m + 12;
+				float dx = t[0] - scan_head[0], dy = t[1] - scan_head[1], dz = t[2] - scan_head[2];
+				if (!(dx * dx + dy * dy + dz * dz < 25.f * 25.f))
+					continue;
+				if (!(fabsf(m[15] - 1) < 0.01f && fabsf(m[3]) < 0.01f && fabsf(m[7]) < 0.01f && fabsf(m[11]) < 0.01f))
+					continue;
+				int unit = 1;
+				for (int r = 0; r < 3; r++) {
+					float l = m[4 * r] * m[4 * r] + m[4 * r + 1] * m[4 * r + 1] + m[4 * r + 2] * m[4 * r + 2];
+					unit = unit && l > 0.6f && l < 1.6f;
+				}
+				float up = dx * scan_up[0] + dy * scan_up[1] + dz * scan_up[2];
+				if (!unit || up < -2)
+					continue;
+				if (hits < SCAN_MAX && (DWORD64)(src + 4 * i) - player_bones >= 0x40 * 656)
+					scan_hit[hits] = (float *)(src + 4 * i);
+				else
+					continue;
+				if (hits++ < 300)
+					plog("scan: bone at %p (region %p+%llx) %.1f cm from the head, %.1f above", src + 4 * i,
+					     mi.BaseAddress, (unsigned long long)mi.RegionSize, sqrtf(dx * dx + dy * dy + dz * dz), up);
+			}
+		}
+	}
+	scan_hits = hits;
+	char *last = 0;
+	for (int i = 0; i < hits; i++)
+		if ((char *)scan_hit[i] - last > 0x1000 || (char *)scan_hit[i] < last) {
+			last = (char *)scan_hit[i];
+			dump_around(last);
+		}
+	plog("scan: %d hits, %lld MB in %lu ms; player bones %p, model %p", hits, total >> 20, GetTickCount() - t0,
+	     (void *)player_bones, (void *)player_model);
+	return 0;
+}
+
+static void scan_start(const float *bones) {
+	const float *h = bones + 16 * bone_idx + 12, *nk = bones + 16 * 15 + 12;
+	float up[3] = {h[0] - nk[0], h[1] - nk[1], h[2] - nk[2]};
+	float l = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+	for (int k = 0; k < 3; k++) {
+		scan_head[k] = h[k];
+		scan_up[k] = l > 0 ? up[k] / l : 0;
+	}
+	plog("scan: start, head at %.1f %.1f %.1f", h[0], h[1], h[2]);
+	CloseHandle(CreateThread(NULL, 0, scan_thread, NULL, 0, NULL));
+}
+
 // check_rewrites logs, about once a second, which hidden bones were
 // rewritten since the pose hook shrank them (debug).
 static void check_rewrites(DWORD64 bones) {
@@ -219,9 +447,64 @@ static void check_rewrites(DWORD64 bones) {
 	plog("other skeletons rooted at the player: %ld calls/s, last %d bones, %ld bones hidden/s; model pose hook hits %ld/s",
 	     InterlockedExchange(&rooted_calls, 0), rooted_n, InterlockedExchange(&rooted_hidden, 0),
 	     InterlockedExchange(&model_pose_hits, 0));
+	plog("objects near the head hidden: %ld/s; scanned bones sunk %ld/s", InterlockedExchange(&attach_hidden, 0),
+	     InterlockedExchange(&scan_sunk, 0));
 	plog("model pose hook: %ld calls/s, last rcx=%llx rdx=%llx r8=%llx; player model %p (off %d, %d..%d)",
 	     InterlockedExchange(&model_pose_calls, 0), model_pose_sample[0], model_pose_sample[1], model_pose_sample[2],
 	     (void *)player_model, model_off, model_first, model_last);
+}
+
+// survey_head logs, every 3 s, the bones outside the hidden range that
+// stay within 25 cm of the head, with how far each moved in the head's
+// frame meanwhile (debug: finds the face's other bones).
+static void survey_head(const float *bones, const float *h) {
+	static float lo[656][3], hi[656][3];
+	static unsigned char seen[656];
+	static DWORD start;
+	float r[12], e[9];
+	memcpy(r, bones + 16 * bone_idx, sizeof r);
+	if (!head_frame(r, e))
+		return;
+	int n = player_n < 656 ? player_n : 656;
+	for (int i = 0; i < n; i++) {
+		if (i >= hide_first && i <= hide_last)
+			continue;
+		const float *t = bones + 16 * i + 12;
+		float d[3] = {t[0] - h[0], t[1] - h[1], t[2] - h[2]};
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 25.f * 25.f) {
+			seen[i] = 2; // left the head area at some point
+			continue;
+		}
+		for (int k = 0; k < 3; k++) {
+			float l = d[0] * e[3 * k] + d[1] * e[3 * k + 1] + d[2] * e[3 * k + 2];
+			if (!seen[i] || l < lo[i][k])
+				lo[i][k] = l;
+			if (!seen[i] || l > hi[i][k])
+				hi[i][k] = l;
+		}
+		if (!seen[i])
+			seen[i] = 1;
+	}
+	DWORD now = GetTickCount();
+	if (!start)
+		start = now;
+	if (now - start < 3000)
+		return;
+	start = now;
+	char list[1500];
+	int k = 0;
+	for (int i = 0; i < n; i++) {
+		if (seen[i] == 1 && k < (int)sizeof list - 40) {
+			float m = 0;
+			for (int j = 0; j < 3; j++)
+				m = hi[i][j] - lo[i][j] > m ? hi[i][j] - lo[i][j] : m;
+			k += snprintf(list + k, sizeof list - k, " %d(%.0f,%.0f,%.0f~%.0f)", i, (lo[i][0] + hi[i][0]) / 2,
+				      (lo[i][1] + hi[i][1]) / 2, (lo[i][2] + hi[i][2]) / 2, m);
+		}
+		seen[i] = 0;
+	}
+	list[k] = 0;
+	plog("bones near the head:%s", list);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -241,6 +524,9 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 		int have_bones = safe_read(tgt + bones_off, &bones, 8) && bones;
 		float h[3], ch[3], ef[2];
 		int have_head = have_bones && safe_read(bones + (DWORD64)bone_idx * 0x40 + 0x30, h, sizeof h);
+		// the head bone is sunk to hide what is bound to it: use its real place
+		if (have_head && hide_first >= 0 && GetTickCount() - head_real_at < 500)
+			memcpy(h, head_real + 12, sizeof h);
 		// chest direction relative to the entity facing (stance twist)
 		if (have_bones && safe_read(bones + (DWORD64)chest_idx * 0x40 + (DWORD64)chest_axis * 16, ch, sizeof ch) &&
 		    safe_read(tgt + 0x150, ef, sizeof ef)) {
@@ -293,13 +579,35 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[14] = pos[2];
 			}
 			check_rewrites(bones);
+			{
+				static DWORD scan_at;
+				if (!scan_at)
+					scan_at = GetTickCount() + 3000;
+				if (0 && scan_at != 1 && GetTickCount() > scan_at) {
+					scan_at = 1;
+					scan_start((const float *)bones);
+				}
+			}
 			player_bones = bones;
 			head_pos[0] = h[0];
 			head_pos[1] = h[1];
 			head_pos[2] = h[2];
 			// bones posed elsewhere (head, hair and hat attachments)
 			if (hide_first >= 0)
+			{
 				shrink_bones((float *)bones, hide_first, hide_last < 19 ? hide_last : 19);
+				shrink_extra((float *)bones, 0, player_n);
+			}
+		}
+	}
+	// objects placed at the player's head (mask, hood, hair pieces): shrink
+	// them in place, like the head bones
+	if (hide_first >= 0 && fp_enabled && gameplay_cam && cam && (char *)cam != ent && player_bones) {
+		float dx = t[12] - head_pos[0], dy = t[13] - head_pos[1], dz = t[14] - head_pos[2];
+		if (dx * dx + dy * dy + dz * dz < 15.f * 15.f) {
+			InterlockedIncrement(&attach_hidden);
+			for (int i = 0; i < 12; i++)
+				t[i] *= 0.001f;
 		}
 	}
 	memcpy(ent + 0x100, t, sizeof t);
@@ -503,6 +811,9 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 		return r;
 	}
 	int off = (int)((out - pb) / 0x40);
+	shrink_extra((float *)out, off, n);
+	if (*(float **)(ctx + 0xa8))
+		shrink_extra(*(float **)(ctx + 0xa8), off, n);
 	if (off > hide_last)
 		return r;
 	InterlockedIncrement(&pose_hits);
@@ -510,11 +821,16 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	int last = hide_last - off < n - 1 ? hide_last - off : n - 1;
 	if (first <= last) {
 		shrink_bones((float *)out + 16 * first, 0, last - first);
+		sink_face((float *)out, off, first, last, n, 0);
+		save_head(ctx, (float *)out, off, n);
+		sink_head((float *)out, off, n);
 		// model-space pose kept by the character (likely what is skinned)
 		float *model = *(float **)(ctx + 0xa8);
 		if (model) {
 			InterlockedIncrement(&pose_model);
 			shrink_bones(model + 16 * first, 0, last - first);
+			sink_face(model, off, first, last, n, 0);
+			sink_head(model, off, n);
 			player_model = model;
 			model_first = first;
 			model_last = last;
@@ -581,6 +897,20 @@ unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, un
 	if (i == 0 && a && pose_ctx && player_range(pose_ctx, &first, &last)) {
 		InterlockedIncrement(&model_pose_hits);
 		shrink_bones((float *)a, first, last);
+		int off = (int)((*(DWORD64 *)(pose_ctx + 0x98) - player_bones) / 0x40);
+		sink_face((float *)a, off, first, last, *(int *)(pose_ctx + 0xf8), 1);
+		log_face_far();
+	}
+	if (i == 0 && a && pose_ctx && player_bones && hide_first >= 0 && fp_enabled && gameplay_cam) {
+		DWORD64 out = *(DWORD64 *)(pose_ctx + 0x98), pb = player_bones;
+		if (out >= pb && (out - pb) % 0x40 == 0 && (out - pb) / 0x40 < (DWORD64)player_n)
+		{
+			int off = (int)((out - pb) / 0x40), n = *(int *)(pose_ctx + 0xf8);
+			shrink_extra((float *)a, off, n);
+			for (unsigned k = 0; k < sizeof hide_extra / sizeof hide_extra[0]; k++)
+				sink_face((float *)a, off, hide_extra[k] - off, hide_extra[k] - off, n, 1);
+			sink_head((float *)a, off, n);
+		}
 	}
 	return r;
 }
