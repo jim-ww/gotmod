@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/traefik/yaegi/interp"
@@ -40,6 +41,10 @@ func scriptReadF32(addr uint64) float32 {
 	}
 	return f32(b, 0)
 }
+
+// scriptGen counts script runs; a script's goroutines compare it with the
+// value they started with to stop after the next F10.
+var scriptGen atomic.Int64
 
 // Hotkeys registered by the current script; cleared before each F10 run.
 var (
@@ -117,6 +122,8 @@ var scriptExports = interp.Exports{
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),
 		"GameDir": reflect.ValueOf(gameDir),
+		// Generation() changes on every F10; loops should exit when it does.
+		"Generation": reflect.ValueOf(scriptGen.Load),
 	},
 }
 
@@ -134,6 +141,7 @@ func runScript() bool {
 	keyMu.Lock()
 	clear(keyHandlers)
 	keyMu.Unlock()
+	scriptGen.Add(1)
 	i := interp.New(interp.Options{})
 	if err := i.Use(stdlib.Symbols); err != nil {
 		logf("script: %v", err)
