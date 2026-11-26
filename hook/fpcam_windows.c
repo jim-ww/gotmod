@@ -375,7 +375,7 @@ void fp_set_near(char *cam, float clip) {
 typedef unsigned long long (*pose_fn)(char *ctx, void *a, void *b, void *c);
 static pose_fn pose_orig;
 
-static volatile LONG pose_calls, pose_hits;
+static volatile LONG pose_calls, pose_hits, pose_model;
 
 // fp_pose hides the part of first..last that this call wrote; the output
 // may start partway into the player's bone array (the face rig).
@@ -392,16 +392,24 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	InterlockedIncrement(&pose_hits);
 	int first = hide_first - off < 0 ? 0 : hide_first - off;
 	int last = hide_last - off < n - 1 ? hide_last - off : n - 1;
-	if (first <= last)
+	if (first <= last) {
 		shrink_bones((float *)out + 16 * first, 0, last - first);
+		// model-space pose kept by the character (likely what is skinned)
+		float *model = *(float **)(ctx + 0xa8);
+		if (model) {
+			InterlockedIncrement(&pose_model);
+			shrink_bones(model + 16 * first, 0, last - first);
+		}
+	}
 	return r;
 }
 
-// fp_pose_stats returns pose calls and calls that hit the player's head
-// since the last query.
-void fp_pose_stats(long *calls, long *hits) {
+// fp_pose_stats returns pose calls, calls that hit the player's head and
+// those with a model-space buffer since the last query.
+void fp_pose_stats(long *calls, long *hits, long *model) {
 	*calls = InterlockedExchange(&pose_calls, 0);
 	*hits = InterlockedExchange(&pose_hits, 0);
+	*model = InterlockedExchange(&pose_model, 0);
 }
 
 void fp_set_pose_trampoline(void *t) { pose_orig = (pose_fn)t; }

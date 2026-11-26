@@ -119,7 +119,7 @@ var scriptExports = interp.Exports{
 		"FirstPersonEye": reflect.ValueOf(firstPersonEye),
 		// FirstPersonHide(first, last): collapse bones first..last (the head), -1 = off.
 		"FirstPersonHide": reflect.ValueOf(firstPersonHide),
-		// FirstPersonPoseStats() (calls, hits) since the last call (debug).
+		// FirstPersonPoseStats() (calls, hits, model) since the last call (debug).
 		"FirstPersonPoseStats": reflect.ValueOf(firstPersonPoseStats),
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),

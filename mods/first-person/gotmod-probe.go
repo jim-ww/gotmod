@@ -185,8 +185,8 @@ func logPoseStats() {
 	gotmod.FirstPersonPoseStats()
 	for i := 0; i < 5 && gotmod.Generation() == gen; i++ {
 		gotmod.Sleep(2000)
-		calls, hits := gotmod.FirstPersonPoseStats()
-		gotmod.Log("fp: pose calls=%d head hits=%d in 2 s, player bones %x", calls, hits, gotmod.ReadU64(player()+0x278))
+		calls, hits, model := gotmod.FirstPersonPoseStats()
+		gotmod.Log("fp: pose calls=%d head hits=%d with model pose=%d in 2 s", calls, hits, model)
 	}
 }
 

@@ -11,7 +11,7 @@ void fp_eye_config(float x, float y, float z, float blend);
 void fp_hide_config(int first, int last);
 void fp_set_pose_trampoline(void *t);
 void *fp_pose_entry(void);
-void fp_pose_stats(long *calls, long *hits);
+void fp_pose_stats(long *calls, long *hits, long *model);
 void *fp_entry(void);
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
@@ -176,12 +176,12 @@ func firstPersonEye(x, y, z, blend float32) {
 // frame after the camera has used them; first < 0 = off.
 func firstPersonHide(first, last int) { C.fp_hide_config(C.int(first), C.int(last)) }
 
-// firstPersonPoseStats returns pose calls and player head hits since the
-// last call (debug).
-func firstPersonPoseStats() (calls, hits int) {
-	var c, h C.long
-	C.fp_pose_stats(&c, &h)
-	return int(c), int(h)
+// firstPersonPoseStats returns pose calls, player head hits and hits with
+// a model-space buffer since the last call (debug).
+func firstPersonPoseStats() (calls, hits, model int) {
+	var c, h, m C.long
+	C.fp_pose_stats(&c, &h, &m)
+	return int(c), int(h), int(m)
 }
 
 func firstPersonConfig(bonesOff, boneIdx int, fwd, up float32) {
