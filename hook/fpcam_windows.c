@@ -209,6 +209,9 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[14] = pos[2];
 			}
 			player_bones = bones;
+			// bones posed elsewhere (head, hair and hat attachments)
+			if (hide_first >= 0)
+				shrink_bones((float *)bones, hide_first, hide_last < 19 ? hide_last : 19);
 		}
 	}
 	memcpy(ent + 0x100, t, sizeof t);
@@ -372,14 +375,33 @@ void fp_set_near(char *cam, float clip) {
 typedef unsigned long long (*pose_fn)(char *ctx, void *a, void *b, void *c);
 static pose_fn pose_orig;
 
+static volatile LONG pose_calls, pose_hits;
+
+// fp_pose hides the part of first..last that this call wrote; the output
+// may start partway into the player's bone array (the face rig).
 unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	unsigned long long r = pose_orig(ctx, a, b, c);
-	float *out = *(float **)(ctx + 0x98);
+	InterlockedIncrement(&pose_calls);
+	DWORD64 out = *(DWORD64 *)(ctx + 0x98), pb = player_bones;
 	int n = *(int *)(ctx + 0xf8);
-	int last = hide_last < n - 1 ? hide_last : n - 1;
-	if (out && hide_first >= 0 && fp_enabled && gameplay_cam && (DWORD64)out == player_bones)
-		shrink_bones(out, hide_first, last);
+	if (!out || !pb || hide_first < 0 || !fp_enabled || !gameplay_cam || out < pb || (out - pb) % 0x40)
+		return r;
+	int off = (int)((out - pb) / 0x40);
+	if (off > hide_last)
+		return r;
+	InterlockedIncrement(&pose_hits);
+	int first = hide_first - off < 0 ? 0 : hide_first - off;
+	int last = hide_last - off < n - 1 ? hide_last - off : n - 1;
+	if (first <= last)
+		shrink_bones((float *)out + 16 * first, 0, last - first);
 	return r;
+}
+
+// fp_pose_stats returns pose calls and calls that hit the player's head
+// since the last query.
+void fp_pose_stats(long *calls, long *hits) {
+	*calls = InterlockedExchange(&pose_calls, 0);
+	*hits = InterlockedExchange(&pose_hits, 0);
 }
 
 void fp_set_pose_trampoline(void *t) { pose_orig = (pose_fn)t; }

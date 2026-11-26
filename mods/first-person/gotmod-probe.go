@@ -180,6 +180,16 @@ func calibrateEye() {
 	gotmod.Log("fp: eye at %g %g %g in the head frame", cfg["eye_x"], cfg["eye_y"], cfg["eye_z"])
 }
 
+// logPoseStats logs pose hook counters for 10 s after load (debug).
+func logPoseStats() {
+	gotmod.FirstPersonPoseStats()
+	for i := 0; i < 5 && gotmod.Generation() == gen; i++ {
+		gotmod.Sleep(2000)
+		calls, hits := gotmod.FirstPersonPoseStats()
+		gotmod.Log("fp: pose calls=%d head hits=%d in 2 s, player bones %x", calls, hits, gotmod.ReadU64(player()+0x278))
+	}
+}
+
 func dot(a, b [3]float64) float64 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
 func norm(a [3]float64) float64   { return math.Sqrt(dot(a, a)) }
 func scale(a [3]float64, k float64) [3]float64 {
@@ -339,6 +349,7 @@ func main() {
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
 	go recorder()
 	go watchKill()
+	go logPoseStats()
 	gotmod.OnKey(vkF11, mark)
 	gotmod.OnKey(vkHome, calibrateEye)
 	gotmod.OnKey(vkEnd, func() {
