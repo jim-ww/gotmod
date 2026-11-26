@@ -82,7 +82,6 @@ var (
 )
 
 func recorder() {
-	os.Setenv("GOTMOD_FP_GEN", gen)
 	start := time.Now()
 	for os.Getenv("GOTMOD_FP_GEN") == gen {
 		gotmod.Sleep(50)
@@ -115,6 +114,27 @@ func recorder() {
 			continue
 		}
 		recMu.Unlock()
+	}
+}
+
+// watchKill pauses body follow while the player's action state byte
+// (kill_state_off, 0x14b) equals kill_state_val (4, a stealth kill), so the
+// game keeps Jin aligned with the victim.
+func watchKill() {
+	for os.Getenv("GOTMOD_FP_GEN") == gen {
+		gotmod.Sleep(15)
+		p := player()
+		want := false
+		if p != 0 && cfg["kill_body_free"] != 0 {
+			if b := gotmod.Read(p+uint64(cfg["kill_state_off"]), 1); b != nil {
+				want = float64(b[0]) == cfg["kill_state_val"]
+			}
+		}
+		if want != paused {
+			paused = want
+			gotmod.Log("fp: body follow paused=%v", paused)
+			syncBody()
+		}
 	}
 }
 
@@ -240,9 +260,12 @@ func adjust(key string, delta, lo, hi float64) func() {
 
 func main() {
 	load()
-	if _, ok := cfg["kill_body_free"]; !ok {
-		cfg["kill_body_free"] = 1
-		save()
+	defaults := map[string]float64{"kill_body_free": 1, "kill_state_off": 0x14b, "kill_state_val": 4}
+	for k, v := range defaults {
+		if _, ok := cfg[k]; !ok {
+			cfg[k] = v
+			save()
+		}
 	}
 	on = gotmod.ReadU64(gotmod.ExeBase()+0x7ec160)&0xffff == 0xb848
 	setEnabled(cfg["enabled"] != 0)
@@ -259,7 +282,9 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	go recorder() // also stops goroutines of the previous script
+	os.Setenv("GOTMOD_FP_GEN", gen) // stops goroutines of the previous script
+	go recorder()
+	go watchKill()
 	gotmod.OnKey(vkF11, mark)
 	gotmod.OnKey(vkEnd, func() {
 		body = !body
