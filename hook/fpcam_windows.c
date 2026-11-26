@@ -48,6 +48,7 @@ static float eye_blend;
 // skinning, collapsing the head mesh; hide_first < 0 = off
 static int hide_first = -1, hide_last = -1;
 static volatile DWORD64 player_bones; // bone array of the followed character
+static volatile float head_pos[3];    // its head bone, from the camera path
 
 static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
 static float side_ref = 1.2217f;           // 70 degrees
@@ -209,6 +210,9 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[14] = pos[2];
 			}
 			player_bones = bones;
+			head_pos[0] = h[0];
+			head_pos[1] = h[1];
+			head_pos[2] = h[2];
 			// bones posed elsewhere (head, hair and hat attachments)
 			if (hide_first >= 0)
 				shrink_bones((float *)bones, hide_first, hide_last < 19 ? hide_last : 19);
@@ -375,7 +379,7 @@ void fp_set_near(char *cam, float clip) {
 typedef unsigned long long (*pose_fn)(char *ctx, void *a, void *b, void *c);
 static pose_fn pose_orig;
 
-static volatile LONG pose_calls, pose_hits, pose_model;
+static volatile LONG pose_calls, pose_hits, pose_model, pose_attach;
 
 // fp_pose hides the part of first..last that this call wrote; the output
 // may start partway into the player's bone array (the face rig).
@@ -384,8 +388,22 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	InterlockedIncrement(&pose_calls);
 	DWORD64 out = *(DWORD64 *)(ctx + 0x98), pb = player_bones;
 	int n = *(int *)(ctx + 0xf8);
-	if (!out || !pb || hide_first < 0 || !fp_enabled || !gameplay_cam || out < pb || (out - pb) % 0x40)
+	if (!out || !pb || hide_first < 0 || !fp_enabled || !gameplay_cam || n <= 0)
 		return r;
+	if (out < pb || (out - pb) % 0x40) {
+		// a separate skeleton rooted at the player's head (mask, hair):
+		// hide all of it. The root matrix is ctx+0..0x40, position at +0x30.
+		const float *root = (const float *)(ctx + 0x30);
+		float dx = root[0] - head_pos[0], dy = root[1] - head_pos[1], dz = root[2] - head_pos[2];
+		if (dx * dx + dy * dy + dz * dz < 25.f * 25.f) {
+			InterlockedIncrement(&pose_attach);
+			shrink_bones((float *)out, 0, n - 1);
+			float *model = *(float **)(ctx + 0xa8);
+			if (model)
+				shrink_bones(model, 0, n - 1);
+		}
+		return r;
+	}
 	int off = (int)((out - pb) / 0x40);
 	if (off > hide_last)
 		return r;
@@ -404,9 +422,11 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 	return r;
 }
 
-// fp_pose_stats returns pose calls, calls that hit the player's head and
-// those with a model-space buffer since the last query.
-void fp_pose_stats(long *calls, long *hits, long *model) {
+// fp_pose_stats returns pose calls, calls that hit the player's head,
+// those with a model-space buffer and skeletons attached to the head since
+// the last query.
+void fp_pose_stats(long *calls, long *hits, long *model, long *attach) {
+	*attach = InterlockedExchange(&pose_attach, 0);
 	*calls = InterlockedExchange(&pose_calls, 0);
 	*hits = InterlockedExchange(&pose_hits, 0);
 	*model = InterlockedExchange(&pose_model, 0);
