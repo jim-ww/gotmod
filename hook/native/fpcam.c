@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "fp_hook.h"
@@ -69,6 +70,18 @@ static volatile int gameplay_cam;
 // chest bone: its axis row gives the torso direction; stances twist it away
 // from the entity facing
 static int chest_idx = 11, chest_axis = 2;
+
+// Settings the plugin reads itself from gotmod-fp.ini (see load_ini).
+static int sink_bone = -1;        // bone the hidden head is moved to, -1 = chest_bone
+static int neck_bone = 15;        // with the head bone: the neck's up direction
+static float hide_radius = 25;    // cm around the head joint: face and hair bones moved away
+static float hide_below = 5;      // cm below the head joint still moved (lower: collar, kept)
+static float yaw_max = 3.14159265f; // max look sideways from the chest while the body does not follow (pi = off)
+static int yaw_angle_off = 0x68;  // byte offset of the driver's yaw angle (radians), -1 = clamp the view only
+static float yaw_angle_sign = 1;
+static int yaw_probe;             // debug: log driver angles each second
+
+static int sink_target(void) { return sink_bone >= 0 ? sink_bone : chest_idx; }
 static volatile float chest_offset; // chest yaw - entity yaw
 static volatile float chest_yaw;
 // eye point in the head frame (see head_frame); eye_blend 0 = offset along the view
@@ -196,13 +209,12 @@ static void sink_bones(float *bones, int first, int last, const float *d) {
 			bones[16 * i + 12 + k] += d[k];
 }
 
-#define CHEST_BONE 11
 
 // head_delta returns in d the move from the head bone to the chest bone in
 // arr's space: sunk there, what the head drags along (neck skin) stays
 // inside the torso.
 static int head_delta(const float *arr, int off, int n, float *d) {
-	int h = bone_idx - off, c = CHEST_BONE - off;
+	int h = bone_idx - off, c = sink_target() - off;
 	if (h < 0 || h >= n || c < 0)
 		return 0;
 	for (int k = 0; k < 3; k++)
@@ -220,7 +232,7 @@ static void sink_face(float *arr, int off, int first, int last, int n, const flo
 	int h = bone_idx - off;
 	if (h < 0 || h >= n)
 		return;
-	int nk = 15 - off; // neck bone: up = neck to head
+	int nk = neck_bone - off; // up = neck to head
 	if (nk < 0)
 		return;
 	const float *hp = arr + 16 * h + 12, *np = arr + 16 * nk + 12;
@@ -235,7 +247,7 @@ static void sink_face(float *arr, int off, int first, int last, int n, const flo
 		float dx = p[0] - hp[0], dy = p[1] - hp[1], dz = p[2] - hp[2];
 		float d = sqrtf(dx * dx + dy * dy + dz * dz);
 		float a = (dx * up[0] + dy * up[1] + dz * up[2]) / ul; // height above the head joint
-		if (d < 25.f && a > -5.f)
+		if (d < hide_radius && a > -hide_below)
 			sink_bones(arr, i, i, dv);
 		else if (log && off + i < 656 && d < 1000)
 			face_far[off + i] = a;
@@ -265,7 +277,7 @@ static void parent_apply(const float *P, int conv, const float *v, int point, fl
 // parent's z axis, a row or a column of the matrix at ctx depending on the
 // convention; the right one puts the head next to the neck.
 static void save_head(const char *ctx, const float *out, int off, int n) {
-	int h = bone_idx - off, c = CHEST_BONE - off;
+	int h = bone_idx - off, c = sink_target() - off;
 	if (h < 0 || h >= n || c < 0 || !hook_valid || parent_conv < 0)
 		return;
 	// the sunk head sits on the chest: real = chest - R d
@@ -290,7 +302,7 @@ static void parent_apply(const float *P, int conv, const float *v, int point, fl
 // find_conv sets parent_conv from where the parent matrix puts the model
 // chest compared to the world chest.
 static void find_conv(const char *ctx, const float *out, int off, int n) {
-	int c = CHEST_BONE - off;
+	int c = sink_target() - off;
 	if (c < 0 || c >= n || !hook_valid)
 		return;
 	const float *w = out + 16 * c + 12;
@@ -330,12 +342,13 @@ static void log_face_far(void) {
 
 // head bones outside the face rig range (hair and face parts that move
 // rigidly with the head)
-static const short hide_extra[] = {505, 539, 546, 552, 553, 588};
+static short hide_extra[32] = {505, 539, 546, 552, 553, 588};
+static int hide_extra_n = 6;
 
 // shrink_extra shrinks the hide_extra bones in arr, which holds n of the
 // player's bones starting at index off.
 static void shrink_extra(float *arr, int off, int n) {
-	for (unsigned k = 0; k < sizeof hide_extra / sizeof hide_extra[0]; k++) {
+	for (int k = 0; k < hide_extra_n; k++) {
 		int i = hide_extra[k] - off;
 		if (i >= 0 && i < n) {
 			shrink_bones(arr, i, i);
@@ -544,6 +557,111 @@ static void survey_head(const float *bones, const float *h) {
 	plog("bones near the head:%s", list);
 }
 
+// rotate_yaw turns the camera matrix's axes by a radians about world up.
+static void rotate_yaw(float *t, float a) {
+	float c = cosf(a), s = sinf(a);
+	for (int r = 0; r < 3; r++) {
+		float x = t[4 * r], y = t[4 * r + 1];
+		t[4 * r] = x * c - y * s;
+		t[4 * r + 1] = x * s + y * c;
+	}
+}
+
+static volatile DWORD rot_at;    // last SetTargetRotation of the player
+static volatile DWORD turn_at;   // last time the player's facing changed
+static volatile LONG rot_calls;  // debug count
+
+// body_following tells whether Jin's body is turning (body follow catching
+// up with the camera); in stance and while striking it stays put although
+// the game keeps asking for rotations.
+static int body_following(void);
+
+// probe_driver logs the camera yaw and the driver's floats each second
+// (debug: finds the driver's yaw angle).
+static void probe_driver(const char *rdi) {
+	static DWORD last;
+	DWORD now = GetTickCount();
+	if (now - last < 1000)
+		return;
+	last = now;
+	float f[40];
+	if (!safe_read((DWORD64)rdi + 0x40, f, sizeof f))
+		return;
+	char list[900];
+	int k = 0;
+	for (int i = 0; i < 40; i++)
+		k += snprintf(list + k, sizeof list - k, " %x:%.3f", 0x40 + 4 * i, f[i]);
+	plog("probe: cam yaw %.1f chest %.1f rot calls %ld following %d;%s", cam_yaw * 57.29578f, chest_yaw * 57.29578f,
+	     InterlockedExchange(&rot_calls, 0), body_following(), list);
+}
+
+// ini_path returns gotmod-fp.ini next to the game exe.
+static int ini_path(char *path) {
+	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+	while (n > 0 && path[n - 1] != '\\')
+		n--;
+	if (n == 0 || n + 16 > MAX_PATH)
+		return 0;
+	strcpy(path + n, "gotmod-fp.ini");
+	return 1;
+}
+
+// load_ini reads the plugin's own settings from gotmod-fp.ini when the file
+// changed (checked once a second); the script reads the others.
+static void load_ini(void) {
+	static DWORD last_check;
+	static FILETIME stamp;
+	DWORD now = GetTickCount();
+	if (now - last_check < 1000 && last_check)
+		return;
+	last_check = now;
+	char path[MAX_PATH];
+	WIN32_FILE_ATTRIBUTE_DATA fa;
+	if (!ini_path(path) || !GetFileAttributesExA(path, GetFileExInfoStandard, &fa))
+		return;
+	if (!CompareFileTime(&fa.ftLastWriteTime, &stamp))
+		return;
+	stamp = fa.ftLastWriteTime;
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	while (fgets(line, sizeof line, f)) {
+		char *c = strchr(line, '#');
+		if (c)
+			*c = 0;
+		char key[64], val[256];
+		if (sscanf(line, " %63[a-z_0-9] = %255[^\n]", key, val) != 2)
+			continue;
+		double v = atof(val);
+		if (!strcmp(key, "sink_bone"))
+			sink_bone = (int)v;
+		else if (!strcmp(key, "neck_bone"))
+			neck_bone = (int)v;
+		else if (!strcmp(key, "hide_radius"))
+			hide_radius = (float)v;
+		else if (!strcmp(key, "hide_below"))
+			hide_below = (float)v;
+		else if (!strcmp(key, "yaw_max"))
+			yaw_max = (float)v * 3.14159265f / 180;
+		else if (!strcmp(key, "yaw_angle_off"))
+			yaw_angle_off = (int)v;
+		else if (!strcmp(key, "yaw_angle_sign"))
+			yaw_angle_sign = (float)v;
+		else if (!strcmp(key, "yaw_probe"))
+			yaw_probe = (int)v;
+		else if (!strcmp(key, "hide_extra_bones")) {
+			int n = 0;
+			for (char *p = strtok(val, ", \t\r"); p && n < 32; p = strtok(NULL, ", \t\r"))
+				hide_extra[n++] = (short)atoi(p);
+			hide_extra_n = n;
+		}
+	}
+	fclose(f);
+	plog("settings: sink_bone %d neck_bone %d hide_radius %.0f hide_below %.0f yaw_max %.0f yaw_angle_off %d sign %.0f, %d extra bones",
+	     sink_bone, neck_bone, hide_radius, hide_below, yaw_max * 57.29578f, yaw_angle_off, yaw_angle_sign, hide_extra_n);
+}
+
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	float t[16];
 	memcpy(t, m, sizeof t);
@@ -569,6 +687,12 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 		    safe_read(tgt + 0x150, ef, sizeof ef)) {
 			float cy = atan2f(ch[1], ch[0]);
 			chest_offset = wrap(cy - atan2f(ef[1], ef[0]));
+			// the body is turning: body follow is catching up with the camera
+			static float last_ent_yaw;
+			float ey = atan2f(ef[1], ef[0]);
+			if (fabsf(wrap(ey - last_ent_yaw)) > 0.003f)
+				turn_at = GetTickCount();
+			last_ent_yaw = ey;
 			chest_yaw = cy;
 		}
 		// look-down limit tightens as the view turns away from the chest
@@ -584,6 +708,25 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				WriteProcessMemory(GetCurrentProcess(), rdi + drv_angle_off, &a, 4, &w);
 			}
 		}
+		load_ini();
+		// look-sideways limit while the body does not turn with the camera
+		// (stance, strikes, kills): past it you would see inside the collar
+		if (yaw_max < 3.1f && have_bones && !body_following()) {
+			float d = wrap(cam_yaw - chest_yaw);
+			if (fabsf(d) > yaw_max) {
+				float yo = d - (d > 0 ? yaw_max : -yaw_max);
+				rotate_yaw(t, -yo);
+				cam_yaw = wrap(cam_yaw - yo);
+				float a;
+				if (yaw_angle_off >= 0 && safe_read((DWORD64)rdi + yaw_angle_off, &a, 4)) {
+					a -= yo * yaw_angle_sign;
+					SIZE_T w;
+					WriteProcessMemory(GetCurrentProcess(), rdi + yaw_angle_off, &a, 4, &w);
+				}
+			}
+		}
+		if (yaw_probe)
+			probe_driver(rdi);
 		if (have_head) {
 			player = (char *)tgt;
 			float p[3];
@@ -708,7 +851,15 @@ static float body_yaw;       // last yaw we applied
 static LARGE_INTEGER body_t;
 
 
+static int body_following(void) {
+	return body_enabled && fp_enabled && GetTickCount() - turn_at < 150;
+}
+
 void fp_set_rotation(char *ent, const float *q, void *r8) {
+	if (ent == player) {
+		rot_at = GetTickCount();
+		InterlockedIncrement(&rot_calls);
+	}
 	if (body_enabled && fp_enabled && gameplay_cam && ent == player && fabsf(q[0]) + fabsf(q[1]) < 0.05f) {
 		float body = 2 * atan2f(q[2], q[3]);
 		float lim = player_moving ? move_max : idle_max;
@@ -946,7 +1097,7 @@ unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, un
 		float *m = (float *)a, dv[3];
 		int h = bone_idx - off;
 		if (head_delta(m, off, n, dv)) {
-			memcpy(hook_chest, m + 16 * (CHEST_BONE - off) + 12, 12);
+			memcpy(hook_chest, m + 16 * (sink_target() - off) + 12, 12);
 			sink_face(m, off, first, last, n, dv, 1);
 			if (parent_conv >= 0)
 				sink_head(m, off, n, dv);
