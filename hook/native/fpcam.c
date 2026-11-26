@@ -1,6 +1,9 @@
-// First-person camera: replaces the game's SetTransform(entity, matrix)
-// (exe+7ec160). For the camera entity it keeps the rotation and moves the
-// position to the followed character's head bone.
+// First-person plugin (gotmod-fp.dll), loaded and reloaded by the hook
+// DLL, which owns the detours and calls in here (see plugin_windows.c).
+//
+// Camera: the game's SetTransform(entity, matrix) (exe+7ec160) lands in
+// fp_set_transform. For the camera entity it keeps the rotation and moves
+// the position to the followed character's head bone.
 #include <windows.h>
 #include <math.h>
 #include <string.h>
@@ -229,15 +232,6 @@ void fp_init(unsigned long long cam_global_addr, unsigned long long update_world
 	driver_ret = drv_ret;
 }
 
-// fp_transform_stub passes rdi (the camera driver when called from it) and
-// the return address to fp_set_transform as 3rd and 4th arguments.
-__asm__(".globl fp_transform_stub\n"
-	"fp_transform_stub:\n"
-	"\tmov %rdi, %r8\n"
-	"\tmov (%rsp), %r9\n"
-	"\tjmp fp_set_transform\n");
-void fp_transform_stub(void);
-
 void fp_chest_config(int idx, int axis, float down_side_deg, float side_ref_deg) {
 	chest_idx = idx;
 	chest_axis = axis;
@@ -274,8 +268,6 @@ void fp_config(int boff, int idx, float fwd, float up) {
 	fwd_off = fwd;
 	up_off = up;
 }
-
-void *fp_entry(void) { return (void *)fp_transform_stub; }
 
 // Body yaw follows the camera: the game's SetTargetRotation(entity, quat, r8)
 // (exe+93df50) is detoured here; for the player the yaw is clamped to within
@@ -321,23 +313,6 @@ void fp_set_rotation(char *ent, const float *q, void *r8) {
 	set_rot_orig(ent, q, r8);
 }
 
-// make_tramp copies a relocatable prologue to executable memory followed by
-// a jump back to target+n, giving a callable "original function".
-void *make_tramp(unsigned long long target, const unsigned char *prologue, int n) {
-	unsigned char *tr = VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-	if (!tr)
-		return NULL;
-	memcpy(tr, prologue, n);
-	unsigned char jmp[6] = {0xff, 0x25, 0, 0, 0, 0}; // jmp [rip+0]
-	memcpy(tr + n, jmp, 6);
-	unsigned long long back = target + n;
-	memcpy(tr + n + 6, &back, 8);
-	FlushInstructionCache(GetCurrentProcess(), tr, 64);
-	return tr;
-}
-
-void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
-
 void fp_body_enable(int on) { InterlockedExchange(&body_enabled, on ? 1 : 0); }
 
 void fp_body_config(float idle_deg, float move_deg, float speed_deg) {
@@ -345,8 +320,6 @@ void fp_body_config(float idle_deg, float move_deg, float speed_deg) {
 	move_max = move_deg * 3.14159265f / 180;
 	turn_speed = speed_deg * 3.14159265f / 180;
 }
-
-void *fp_body_entry(void) { return (void *)fp_set_rotation; }
 
 // FOV and near clip for the camera in first person. SetFov(cam, vfov rad)
 // is exe+7ec260, SetNearClip(cam, cm) is exe+7ec360; both are set by the
@@ -433,7 +406,6 @@ void fp_pose_stats(long *calls, long *hits, long *model, long *attach) {
 }
 
 void fp_set_pose_trampoline(void *t) { pose_orig = (pose_fn)t; }
-void *fp_pose_entry(void) { return (void *)fp_pose; }
 
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near) {
 	if (set_rot)
@@ -448,6 +420,3 @@ void fp_view_config(float fov_deg, float clip) {
 	fov_h = fov_deg;
 	near_cm = clip;
 }
-
-void *fp_fov_entry(void) { return (void *)fp_set_fov; }
-void *fp_near_entry(void) { return (void *)fp_set_near; }

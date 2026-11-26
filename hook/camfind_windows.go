@@ -42,6 +42,7 @@ func camFind() {
 			turned, turnedOK = rereadRotations(snap)
 			logf("F8: recorded, turn the camera back and press F9")
 		case vkF10:
+			reloadPlugin()
 			if !runScript() {
 				runProbe()
 			}
