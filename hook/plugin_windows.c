@@ -8,6 +8,8 @@
 #include <windows.h>
 #include <string.h>
 
+#include "native/fp_hook.h"
+
 typedef void (*set_transform_fn)(char *ent, const float *m, char *rdi, DWORD64 ret);
 typedef void (*set_rot_fn)(char *ent, const float *q, void *r8);
 typedef void (*set_float_fn)(char *cam, float v);
@@ -34,6 +36,9 @@ struct plugin {
 	void (*body_enable)(int);
 	unsigned long long (*driver)(void);
 	void (*pose_stats)(long *, long *, long *, long *);
+	// optional: hooks the plugin wants (see native/fp_hook.h)
+	int (*hooks)(const struct fp_hook **);
+	unsigned long long (*hook)(int, unsigned long long, unsigned long long, unsigned long long, unsigned long long, void *);
 };
 
 static struct plugin loaded;
@@ -124,6 +129,75 @@ static unsigned long long host_pose(char *ctx, void *a, void *b, void *c) {
 	unsigned long long r = p ? p->pose(ctx, a, b, c) : ((pose_fn)st.pose_tramp)(ctx, a, b, c);
 	leave();
 	return r;
+}
+
+// Generic hook slots for plugin hooks: slot k forwards to the plugin's
+// fp_hook(gen_index[k], ...) or calls gen_orig[k].
+typedef unsigned long long (*gen_fn)(unsigned long long, unsigned long long, unsigned long long, unsigned long long);
+#define NGEN 8
+static void *gen_orig[NGEN];
+static int gen_index[NGEN];
+
+#define GEN(k)                                                                                                   \
+	static unsigned long long host_gen##k(unsigned long long a, unsigned long long b, unsigned long long c,   \
+					      unsigned long long d) {                                            \
+		struct plugin *p = enter();                                                                      \
+		unsigned long long r =                                                                           \
+		    p && p->hook ? p->hook(gen_index[k], a, b, c, d, gen_orig[k]) : ((gen_fn)gen_orig[k])(a, b, c, d); \
+		leave();                                                                                         \
+		return r;                                                                                        \
+	}
+GEN(0)
+GEN(1)
+GEN(2)
+GEN(3)
+GEN(4)
+GEN(5)
+GEN(6)
+GEN(7)
+static void *const gen_entries[NGEN] = {host_gen0, host_gen1, host_gen2, host_gen3,
+					host_gen4, host_gen5, host_gen6, host_gen7};
+
+void *gen_entry(int k) { return k >= 0 && k < NGEN ? gen_entries[k] : NULL; }
+
+// gen_set sets slot k's original and the plugin's index for it; called
+// before the slot's patch is written.
+void gen_set(int k, void *orig, int index) {
+	gen_orig[k] = orig;
+	gen_index[k] = index;
+	MemoryBarrier();
+}
+
+// plugin_hook returns hook i of the loaded plugin, or 0 past the end.
+int plugin_hook(int i, int *kind, unsigned int *rva, int *len, unsigned char *orig, const char **name) {
+	const struct fp_hook *hs;
+	if (!cur || !cur->hooks)
+		return 0;
+	int n = cur->hooks(&hs);
+	if (i < 0 || i >= n)
+		return 0;
+	*kind = hs[i].kind;
+	*rva = hs[i].rva;
+	*len = hs[i].len;
+	memcpy(orig, hs[i].orig, sizeof hs[i].orig);
+	*name = hs[i].name;
+	return 1;
+}
+
+// alloc_near allocates a page within 1 GB of addr, for thunks reached by
+// rel32 jumps and calls.
+void *alloc_near(unsigned long long addr) {
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	unsigned long long g = si.dwAllocationGranularity;
+	for (unsigned long long d = g; d < (1ull << 30); d += g)
+		for (int sign = -1; sign <= 1; sign += 2) {
+			unsigned long long a = ((addr + sign * (long long)d) / g) * g;
+			void *p = VirtualAlloc((void *)a, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+			if (p)
+				return p;
+		}
+	return NULL;
 }
 
 void *fp_entry(void) { return (void *)host_transform_stub; }
@@ -333,6 +407,10 @@ const char *plugin_load(const wchar_t *path) {
 	SYM(body_enable, "fp_body_enable")
 	SYM(driver, "fp_driver")
 	SYM(pose_stats, "fp_pose_stats")
+	*(FARPROC *)&p.hooks = GetProcAddress(m, "fp_hooks");
+	*(FARPROC *)&p.hook = GetProcAddress(m, "fp_hook");
+	if (!p.hooks || !p.hook)
+		p.hooks = NULL, p.hook = NULL;
 	loaded = p;
 	replay(&loaded);
 	MemoryBarrier();
