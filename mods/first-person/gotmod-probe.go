@@ -140,8 +140,9 @@ func watchKill() {
 	}
 }
 
-// calibrateEye stores where the camera is now, in the head bone's frame,
-// and fixes the camera there (Home). Stand still and look straight ahead.
+// calibrateEye stores the view-offset camera position (forward/up) in the
+// head frame and fixes the camera there (Home). Stand still and look
+// straight ahead.
 func calibrateEye() {
 	p := player()
 	cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
@@ -151,7 +152,7 @@ func calibrateEye() {
 	}
 	bones := gotmod.ReadU64(p + 0x278)
 	m := gotmod.Read(bones+uint64(cfg["head_bone"])*0x40, 0x40)
-	c := gotmod.Read(cam+0x130, 12)
+	c := gotmod.Read(cam+0x100, 12) // view forward
 	if bones == 0 || m == nil || c == nil {
 		gotmod.Log("fp: calibrate: no head bone")
 		return
@@ -159,17 +160,32 @@ func calibrateEye() {
 	f := func(b []byte, i int) float64 {
 		return float64(math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:])))
 	}
-	d := [3]float64{f(c, 0) - f(m, 12), f(c, 1) - f(m, 13), f(c, 2) - f(m, 14)}
-	for k, key := range []string{"eye_x", "eye_y", "eye_z"} {
-		row := [3]float64{f(m, 4*k), f(m, 4*k+1), f(m, 4*k+2)}
-		l := math.Sqrt(row[0]*row[0] + row[1]*row[1] + row[2]*row[2])
-		cfg[key] = math.Round((d[0]*row[0]+d[1]*row[1]+d[2]*row[2])/l*10) / 10
+	row := func(k int) [3]float64 { return [3]float64{f(m, 4*k), f(m, 4*k+1), f(m, 4*k+2)} }
+	r0, r1, r2 := row(0), row(1), row(2)
+	gotmod.Log("fp: head rows |r|=%.3f %.3f %.3f dots=%.3f %.3f %.3f", norm(r0), norm(r1), norm(r2), dot(r0, r1)/norm(r0)/norm(r1), dot(r0, r2)/norm(r0)/norm(r2), dot(r1, r2)/norm(r1)/norm(r2))
+	// same frame as head_frame in fpcam_windows.c
+	e0 := scale(r2, 1/norm(r2))
+	u := sub(r1, scale(e0, dot(r1, e0)))
+	e1 := scale(u, 1/norm(u))
+	e2 := [3]float64{e0[1]*e1[2] - e0[2]*e1[1], e0[2]*e1[0] - e0[0]*e1[2], e0[0]*e1[1] - e0[1]*e1[0]}
+	// the view-offset camera position (eye_blend 0), relative to the head
+	fw, up := cfg["forward"], cfg["up"]
+	d := [3]float64{f(c, 0) * fw, f(c, 1) * fw, f(c, 2)*fw + up}
+	for k, e := range [][3]float64{e0, e1, e2} {
+		cfg[[]string{"eye_x", "eye_y", "eye_z"}[k]] = math.Round(dot(d, e)*10) / 10
 	}
 	cfg["eye_blend"] = 1
 	apply()
 	save()
 	gotmod.Log("fp: eye at %g %g %g in the head frame", cfg["eye_x"], cfg["eye_y"], cfg["eye_z"])
 }
+
+func dot(a, b [3]float64) float64 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
+func norm(a [3]float64) float64   { return math.Sqrt(dot(a, a)) }
+func scale(a [3]float64, k float64) [3]float64 {
+	return [3]float64{a[0] * k, a[1] * k, a[2] * k}
+}
+func sub(a, b [3]float64) [3]float64 { return [3]float64{a[0] - b[0], a[1] - b[1], a[2] - b[2]} }
 
 func pad(b []byte, n int) []byte {
 	if len(b) == n {

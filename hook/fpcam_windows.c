@@ -37,7 +37,7 @@ static volatile int gameplay_cam;
 static int chest_idx = 11, chest_axis = 2;
 static volatile float chest_offset; // chest yaw - entity yaw
 static volatile float chest_yaw;
-// eye point in the head bone's frame; eye_blend 0 = offset along the view
+// eye point in the head frame (see head_frame); eye_blend 0 = offset along the view
 // (fwd_off/up_off), 1 = fixed to the head, so head swings can't sweep the
 // skull over the camera
 static float eye_local[3];
@@ -99,6 +99,29 @@ static float clamp_pitch(float *t, float lim_down, float lim_up) {
 	return p - pc;
 }
 
+// head_frame builds an orthonormal frame from bone rows (which carry some
+// scale/skew): e0 = row 2, e1 = row 1 without its e0 part, e2 = e0 x e1.
+// The calibration script builds the same frame.
+static int head_frame(const float *r, float *e) {
+	const float *a = r + 8, *b = r + 4;
+	float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+	if (la < 1e-4f)
+		return 0;
+	for (int j = 0; j < 3; j++)
+		e[j] = a[j] / la;
+	float d = b[0] * e[0] + b[1] * e[1] + b[2] * e[2];
+	float u[3] = {b[0] - d * e[0], b[1] - d * e[1], b[2] - d * e[2]};
+	float lu = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+	if (lu < 1e-4f)
+		return 0;
+	for (int j = 0; j < 3; j++)
+		e[3 + j] = u[j] / lu;
+	e[6] = e[1] * e[5] - e[2] * e[4];
+	e[7] = e[2] * e[3] - e[0] * e[5];
+	e[8] = e[0] * e[4] - e[1] * e[3];
+	return 1;
+}
+
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	float t[16];
 	memcpy(t, m, sizeof t);
@@ -154,22 +177,12 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 			float dx = h[0] - t[12], dy = h[1] - t[13], dz = h[2] - t[14];
 			if (dx * dx + dy * dy + dz * dz < 2000.f * 2000.f) {
 				float pos[3] = {h[0] + t[0] * fwd_off, h[1] + t[1] * fwd_off, h[2] + t[2] * fwd_off + up_off};
-				float r[12];
-				if (eye_blend > 0 && safe_read(bones + (DWORD64)bone_idx * 0x40, r, sizeof r)) {
-					// eye = head + sum(local[k] * unit row k)
-					float eye[3] = {h[0], h[1], h[2]};
-					int ok = 1;
-					for (int k = 0; k < 3 && ok; k++) {
-						float *row = r + 4 * k;
-						float l = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
-						ok = l > 0.5f && l < 2;
-						for (int j = 0; j < 3 && ok; j++)
-							eye[j] += row[j] / l * eye_local[k];
+				float r[12], e[9];
+				if (eye_blend > 0 && safe_read(bones + (DWORD64)bone_idx * 0x40, r, sizeof r) && head_frame(r, e))
+					for (int j = 0; j < 3; j++) {
+						float eye = h[j] + e[j] * eye_local[0] + e[3 + j] * eye_local[1] + e[6 + j] * eye_local[2];
+						pos[j] += (eye - pos[j]) * eye_blend;
 					}
-					if (ok)
-						for (int j = 0; j < 3; j++)
-							pos[j] += (eye[j] - pos[j]) * eye_blend;
-				}
 				t[12] = pos[0];
 				t[13] = pos[1];
 				t[14] = pos[2];
