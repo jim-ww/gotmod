@@ -6,7 +6,36 @@
 // the position to the followed character's head bone.
 #include <windows.h>
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
+
+// plog appends a line to gotmod-hook.log next to the game exe (debug).
+static void plog(const char *format, ...) {
+	char path[MAX_PATH], line[1024];
+	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+	while (n > 0 && path[n - 1] != '\\')
+		n--;
+	if (n == 0 || n + 16 > MAX_PATH)
+		return;
+	strcpy(path + n, "gotmod-hook.log");
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	int k = snprintf(line, sizeof line, "%02d:%02d:%02d.%03d   fp.dll: ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+	va_list ap;
+	va_start(ap, format);
+	k += vsnprintf(line + k, sizeof line - k - 2, format, ap);
+	va_end(ap);
+	if (k > (int)sizeof line - 2)
+		k = sizeof line - 2;
+	line[k++] = '\n';
+	HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return;
+	DWORD w;
+	WriteFile(f, line, k, &w, NULL);
+	CloseHandle(f);
+}
 
 typedef void (*update_world_fn)(char *ent);
 
@@ -52,6 +81,8 @@ static float eye_blend;
 static int hide_first = -1, hide_last = -1;
 static volatile DWORD64 player_bones; // bone array of the followed character
 static volatile float head_pos[3];    // its head bone, from the camera path
+static float *volatile player_model; // model-space pose of the player's head part
+static volatile int model_first, model_last, model_off;
 
 static float pitch_down_side = 0.6108652f; // 35 degrees, when looking side_ref away from the chest
 static float side_ref = 1.2217f;           // 70 degrees
@@ -147,6 +178,37 @@ static void shrink_bones(float *bones, int first, int last) {
 		}
 }
 
+// check_rewrites logs, about once a second, which hidden bones were
+// rewritten since the pose hook shrank them (debug).
+static void check_rewrites(DWORD64 bones) {
+	static DWORD last_log;
+	DWORD now = GetTickCount();
+	if (now - last_log < 1000 || hide_first < 0)
+		return;
+	last_log = now;
+	char list[600];
+	int k = 0, count = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		float *arr = pass == 0 ? (float *)bones : player_model;
+		int lo = pass == 0 ? hide_first : model_first, hi = pass == 0 ? hide_last : model_last;
+		int base = pass == 0 ? 0 : model_off;
+		if (!arr)
+			continue;
+		count = 0;
+		k = 0;
+		for (int i = lo; i <= hi; i++) {
+			float *row = arr + 16 * i;
+			if (row[0] * row[0] + row[1] * row[1] + row[2] * row[2] > 1e-4f) {
+				if (count < 60 && k < (int)sizeof list - 8)
+					k += snprintf(list + k, sizeof list - k, " %d", base + i);
+				count++;
+			}
+		}
+		list[k] = 0;
+		plog("%s: %d of %d hidden bones rewritten:%s", pass == 0 ? "world" : "model", count, hi - lo + 1, list);
+	}
+}
+
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 	float t[16];
 	memcpy(t, m, sizeof t);
@@ -212,6 +274,7 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 				t[13] = pos[1];
 				t[14] = pos[2];
 			}
+			check_rewrites(bones);
 			player_bones = bones;
 			head_pos[0] = h[0];
 			head_pos[1] = h[1];
@@ -390,6 +453,10 @@ unsigned long long fp_pose(char *ctx, void *a, void *b, void *c) {
 		if (model) {
 			InterlockedIncrement(&pose_model);
 			shrink_bones(model + 16 * first, 0, last - first);
+			player_model = model;
+			model_first = first;
+			model_last = last;
+			model_off = off;
 		}
 	}
 	return r;
