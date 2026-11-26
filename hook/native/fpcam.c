@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "fp_hook.h"
+
 // plog appends a line to gotmod-hook.log next to the game exe (debug).
 static void plog(const char *format, ...) {
 	char path[MAX_PATH], line[1024];
@@ -85,6 +87,7 @@ static volatile float player_pos[3];  // its position (entity +0x120)
 static volatile LONG rooted_calls, rooted_hidden; // other skeletons rooted at the player
 static volatile int rooted_n;
 static volatile int player_n = 656;
+static volatile LONG model_pose_hits; // model pose hook calls for the player
 static float *volatile player_model; // model-space pose of the player's head part
 static volatile int model_first, model_last, model_off;
 
@@ -211,8 +214,9 @@ static void check_rewrites(DWORD64 bones) {
 		list[k] = 0;
 		plog("%s: %d of %d hidden bones rewritten:%s", pass == 0 ? "world" : "model", count, hi - lo + 1, list);
 	}
-	plog("other skeletons rooted at the player: %ld calls/s, last %d bones, %ld bones hidden/s", InterlockedExchange(&rooted_calls, 0),
-	     rooted_n, InterlockedExchange(&rooted_hidden, 0));
+	plog("other skeletons rooted at the player: %ld calls/s, last %d bones, %ld bones hidden/s; model pose hook hits %ld/s",
+	     InterlockedExchange(&rooted_calls, 0), rooted_n, InterlockedExchange(&rooted_hidden, 0),
+	     InterlockedExchange(&model_pose_hits, 0));
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -518,4 +522,30 @@ void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near) {
 void fp_view_config(float fov_deg, float clip) {
 	fov_h = fov_deg;
 	near_cm = clip;
+}
+
+// Hooks installed by the host (fp_hook.h).
+static const struct fp_hook hooks[] = {
+	// the pose function's call that computes the model-space pose,
+	// call exe+edf5b0(out, src, count): shrinking there, before the game
+	// derives world bones and skinning data from it, hides the head
+	// everywhere
+	{FP_HOOK_CALL, 0xb2e877, 5, {0xe8, 0x34, 0x0d, 0x3b, 0x00}, "model pose"},
+};
+
+int fp_hooks(const struct fp_hook **out) {
+	*out = hooks;
+	return sizeof hooks / sizeof hooks[0];
+}
+
+typedef unsigned long long (*fn4)(unsigned long long, unsigned long long, unsigned long long, unsigned long long);
+
+unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,
+			   void *orig) {
+	unsigned long long r = ((fn4)orig)(a, b, c, d);
+	if (i == 0 && a && (float *)a == player_model && hide_first >= 0 && fp_enabled && gameplay_cam) {
+		InterlockedIncrement(&model_pose_hits);
+		shrink_bones(player_model, model_first, model_last);
+	}
+	return r;
 }
