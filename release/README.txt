@@ -33,8 +33,9 @@ set it. gotmod-hook.log can be deleted too.
 PROBLEMS
 - Nothing happens: check gotmod-hook.log in the game folder. On Linux,
   check the launch option.
-- After a game update the mod may stop working. It then leaves the game
-  alone instead of crashing it.
+- The mod finds the game code it changes by pattern, so most game updates
+  don't break it. If one does, it leaves the game alone instead of
+  crashing it, and gotmod-hook.log says which part was not found.
 - Some antivirus programs flag unsigned DLLs that patch games.
 
 License: GPL-3.0-only, see LICENSE. Source: https://github.com/jim-ww/gotmod

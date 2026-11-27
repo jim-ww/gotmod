@@ -6,14 +6,16 @@ Modding tools for **Ghost of Tsushima DIRECTOR'S CUT** (PC, Steam build): an in-
 
 | Path | What |
 |---|---|
-| `hook/` | `version.dll` proxy (Go c-shared + C). Loads into the game, patches code with all other game threads suspended, and only if the original bytes match the expected build. Runs `gotmod-probe.go` at game start and on F10. |
+| `hook/` | `version.dll` proxy (Go c-shared + C). Loads into the game, finds the code it patches by byte pattern, and patches it with all other game threads suspended. Runs `gotmod-probe.go` at game start and on F10. |
 | `hook/native/` | First-person plugin `gotmod-fp.dll` (plain C): camera, body follow, head hiding. The hook owns the detours and forwards them here; on F10 it reloads the plugin if the file changed. Extra hooks are listed in `fp_hooks` (`fp_hook.h`). |
 | `mods/first-person/` | The first-person script (`gotmod-probe.go`) and settings (`gotmod-fp.ini`). |
 | `mods/skip-intro/` | A file mod: replaces the splash video. |
+| `sig/` | Byte patterns for the game addresses the hook uses (`sig.Game`), so it is not tied to one game build. |
 | `mod/` | File mod install/remove: atomic copies, backups and a hash manifest in `<game>/gotmod-backup/`. |
 | `save/`, `save.go` | Save parsing and checksums, NG+ flag. |
 | `psarc.go`, `dsar.go` | Game archive reading (no repacking yet). |
 | `cmd/xref` | Static disassembler for the exe: string refs, call targets, function dumps. |
+| `cmd/sigmake` | Builds unique patterns for addresses in the exe. |
 | `cmd/recdiff` | Diffs first-person debug recordings. |
 | `docs/research.md` | Notes on formats and game internals. |
 
@@ -39,6 +41,7 @@ Plugin and script changes apply on F10 without a restart; `version.dll` changes 
 gotmod hook-install <version.dll> <game> | hook-uninstall <game>
 gotmod mod-apply <moddir> <game> | mod-remove <name> <game> | mod-list <game>
 gotmod info <archive>... | list <archive> | extract <archive> <outdir> [filter]
+gotmod sig-check <game>
 gotmod save-info <file.sav>... | save-ngplus <in.sav> <out.sav> on|off
 ```
 
@@ -53,13 +56,25 @@ gotmod save-info <file.sav>... | save-ngplus <in.sav> <out.sav> on|off
 | `Log(format, args...)` | write to `gotmod-hook.log` |
 | `OnKey(vk, fn)` | run `fn` on key press; cleared on every F10 |
 | `ExeBase()`, `GameDir()` | exe load address, game folder |
+| `Addr(name)` | address of a `sig.Game` entry, 0 if not found |
 | `Read(addr, n)`, `ReadU64`, `ReadF32` | read game memory (`nil`/0 if unmapped) |
 | `Write(addr, bytes)` | write game memory |
-| `Eval(expr)` | `exe+1edbe48`, `[ptr]+10`-style address expressions |
+| `Eval(expr)` | `exe+1edbe48`, `@camGlobal`, `[ptr]+10`-style address expressions |
 | `Probe(line)` | run a probe command (see `hook/probe_windows.go`) |
 | `Sleep(ms)` | |
 | `Generation()` | changes on every F10; long-running goroutines must exit when it does |
 | `FirstPerson*` | first-person plugin controls |
+
+## Game updates
+
+The hook finds every address by a byte pattern that must match exactly once, wildcarding branch targets and rip-relative offsets, so it keeps working when an update only moves code. If a function itself changed, its pattern no longer matches and the features using it stay off (see `gotmod-hook.log`). To fix:
+
+```
+go run . sig-check <game>                          # which patterns fail
+go run ./cmd/sigmake -exe <old exe> name=<rva> ... # or find the function in the new exe
+```
+
+and update `sig/game.go` (plugin hooks: `hooks` in `hook/native/fpcam.c`). Struct offsets used by the plugin and `gotmod-fp.ini` are not covered.
 
 ## Debugging
 
