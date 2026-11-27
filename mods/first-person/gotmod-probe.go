@@ -16,8 +16,9 @@ import (
 )
 
 // First-person mod: settings in gotmod-fp.ini, F10 reloads.
-// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, F11 mark a moment for the debug recorder,
-// Home calibrate the eye point, End toggle body follow (debug).
+// Keys: F6 toggle, PgUp/PgDn FOV, Insert/Delete near clip, Home calibrate the
+// eye point. With debug = 1: F11 marks a moment for the recorder, End
+// toggles body follow.
 
 const (
 	vkF6     = 0x75
@@ -35,7 +36,7 @@ var (
 	cfg     = map[string]float64{}
 	lines   []string // original file, to keep comments when saving
 	on      bool
-	body    = true // End toggles body follow (debug)
+	body    = true // End toggles body follow (debug = 1)
 	paused  bool   // body follow paused during stealth kills
 )
 
@@ -64,7 +65,7 @@ func player() uint64 {
 	return gotmod.ReadU64(cam + 0x808)
 }
 
-// Debug recorder: keeps the last 3 s of the camera driver and player
+// Debug recorder (debug = 1): keeps the last 3 s of the camera driver and player
 // entity, sampled every 50 ms. F11 marks a moment (press it as the kill
 // starts); 5 s later the window is written to gotmod-rec-<n>.bin for
 // offline diffing. Each sample: u64 ms, u64 driver, u64 player, then
@@ -134,7 +135,9 @@ func watchKill() {
 		}
 		if want != paused {
 			paused = want
-			gotmod.Log("fp: body follow paused=%v", paused)
+			if cfg["debug"] != 0 {
+				gotmod.Log("fp: body follow paused=%v", paused)
+			}
 			syncBody()
 		}
 	}
@@ -178,16 +181,6 @@ func calibrateEye() {
 	apply()
 	save()
 	gotmod.Log("fp: eye at %g %g %g in the head frame", cfg["eye_x"], cfg["eye_y"], cfg["eye_z"])
-}
-
-// logPoseStats logs pose hook counters for 10 s after load (debug).
-func logPoseStats() {
-	gotmod.FirstPersonPoseStats()
-	for i := 0; i < 5 && gotmod.Generation() == gen; i++ {
-		gotmod.Sleep(2000)
-		calls, hits, model, attach := gotmod.FirstPersonPoseStats()
-		gotmod.Log("fp: pose calls=%d head hits=%d with model pose=%d attached=%d in 2 s", calls, hits, model, attach)
-	}
 }
 
 func dot(a, b [3]float64) float64 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
@@ -236,8 +229,7 @@ func load() {
 		}
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
-			gotmod.Log("fp: bad value in %q", l)
-			continue
+			continue // not a number: a gotmod-fp.dll setting (hide_extra_bones)
 		}
 		cfg[strings.TrimSpace(k)] = f
 	}
@@ -347,14 +339,15 @@ func main() {
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
 	gotmod.OnKey(vkDelete, adjust("near", -2, 0, 60))
-	go recorder()
 	go watchKill()
-	go logPoseStats()
-	gotmod.OnKey(vkF11, mark)
 	gotmod.OnKey(vkHome, calibrateEye)
-	gotmod.OnKey(vkEnd, func() {
-		body = !body
-		syncBody()
-		gotmod.Log("fp: body follow=%v", body)
-	})
+	if cfg["debug"] != 0 {
+		go recorder()
+		gotmod.OnKey(vkF11, mark)
+		gotmod.OnKey(vkEnd, func() {
+			body = !body
+			syncBody()
+			gotmod.Log("fp: body follow=%v", body)
+		})
+	}
 }

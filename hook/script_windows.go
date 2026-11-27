@@ -12,8 +12,8 @@ import (
 	"github.com/traefik/yaegi/stdlib"
 )
 
-// Scripts: F10 runs gotmod-probe.go (if present, else gotmod-probe.txt)
-// with a yaegi interpreter, so new probe logic needs no game restart.
+// Scripts: gotmod-probe.go next to the exe runs in a yaegi interpreter at
+// game start and again on each F10, so script changes need no game restart.
 // Scripts import "gotmod" for the functions below.
 
 func scriptPath() string {
@@ -119,8 +119,6 @@ var scriptExports = interp.Exports{
 		"FirstPersonEye": reflect.ValueOf(firstPersonEye),
 		// FirstPersonHide(first, last): collapse bones first..last (the head), -1 = off.
 		"FirstPersonHide": reflect.ValueOf(firstPersonHide),
-		// FirstPersonPoseStats() (calls, hits, model, attach) since the last call (debug).
-		"FirstPersonPoseStats": reflect.ValueOf(firstPersonPoseStats),
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),
 		"GameDir": reflect.ValueOf(gameDir),

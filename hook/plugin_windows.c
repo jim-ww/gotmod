@@ -35,7 +35,6 @@ struct plugin {
 	void (*enable)(int);
 	void (*body_enable)(int);
 	unsigned long long (*driver)(void);
-	void (*pose_stats)(long *, long *, long *, long *);
 	// optional: hooks the plugin wants (see native/fp_hook.h)
 	int (*hooks)(const struct fp_hook **);
 	unsigned long long (*hook)(int, unsigned long long, unsigned long long, unsigned long long, unsigned long long, void *);
@@ -337,12 +336,6 @@ void fp_body_enable(int on) {
 
 unsigned long long fp_driver(void) { return cur ? cur->driver() : 0; }
 
-void fp_pose_stats(long *calls, long *hits, long *model, long *attach) {
-	*calls = *hits = *model = *attach = 0;
-	if (cur)
-		cur->pose_stats(calls, hits, model, attach);
-}
-
 // make_tramp copies a relocatable prologue to executable memory followed by
 // a jump back to target+n, giving a callable "original function".
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n) {
@@ -406,7 +399,6 @@ const char *plugin_load(const wchar_t *path) {
 	SYM(enable, "fp_enable")
 	SYM(body_enable, "fp_body_enable")
 	SYM(driver, "fp_driver")
-	SYM(pose_stats, "fp_pose_stats")
 	*(FARPROC *)&p.hooks = GetProcAddress(m, "fp_hooks");
 	*(FARPROC *)&p.hook = GetProcAddress(m, "fp_hook");
 	if (!p.hooks || !p.hook)
