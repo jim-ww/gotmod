@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// Probe scripts let us inspect a running game without rebuilding: F10
-// re-reads gotmod-probe.txt next to the exe and runs it line by line.
+// Probe scripts let us inspect a running game without rebuilding: with
+// GOTMOD_DEV=1 and no gotmod-probe.go, F10 re-reads gotmod-probe.txt next
+// to the exe and runs it line by line.
 //
 //	dump <expr> <len>          log hex and floats
 //	watch <expr> [expr...]     log instructions writing these (max 4)

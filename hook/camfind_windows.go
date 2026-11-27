@@ -24,7 +24,7 @@ const (
 // Keys are polled on their own goroutine so presses during a scan queue up.
 func camFind() {
 	keys := make(chan int, 8)
-	go pollKeys(keys, vkF7, vkF8, vkF9, vkF10)
+	go pollKeys(keys, vkF7, vkF8, vkF9)
 	var snap []rot
 	var turned [][9]int16
 	var turnedOK []bool
@@ -41,11 +41,6 @@ func camFind() {
 			}
 			turned, turnedOK = rereadRotations(snap)
 			logf("F8: recorded, turn the camera back and press F9")
-		case vkF10:
-			reloadPlugin()
-			if !runScript() {
-				runProbe()
-			}
 		case vkF9:
 			if turned == nil {
 				logf("F9: press F7 and F8 first")
