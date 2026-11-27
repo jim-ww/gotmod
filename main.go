@@ -7,7 +7,33 @@ import (
 	"strings"
 
 	"gotmod/mod"
+	"gotmod/sig"
 )
+
+// sigCheck reports which of the hook's game addresses the exe has.
+func sigCheck(path string) error {
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		path = filepath.Join(path, "GhostOfTsushima.exe")
+	}
+	code, err := sig.FromFile(path)
+	if err != nil {
+		return err
+	}
+	bad := 0
+	for _, s := range sig.Game {
+		rva, err := code.Resolve(s)
+		if err != nil {
+			fmt.Println(err)
+			bad++
+			continue
+		}
+		fmt.Printf("%-14s exe+%x\n", s.Name, rva)
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d of %d addresses not found: regenerate them with cmd/sigmake", bad, len(sig.Game))
+	}
+	return nil
+}
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
@@ -20,7 +46,8 @@ func usage() {
   gotmod hook-uninstall <gamedir>
   gotmod mod-apply <moddir> <gamedir>
   gotmod mod-remove <name> <gamedir>
-  gotmod mod-list <gamedir>`)
+  gotmod mod-list <gamedir>
+  gotmod sig-check <gamedir>|<exe>`)
 	os.Exit(2)
 }
 
@@ -76,6 +103,8 @@ func main() {
 		err = hookInstall(os.Args[2], os.Args[3])
 	case "hook-uninstall":
 		err = hookUninstall(os.Args[2])
+	case "sig-check":
+		err = sigCheck(os.Args[2])
 	case "list":
 		err = list(os.Args[2])
 	case "extract":
