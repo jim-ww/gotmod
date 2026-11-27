@@ -24,7 +24,8 @@ KEYS
 
 SETTINGS
 gotmod-fp.ini in the game folder. Each line explains itself. The keys above
-save their changes there. After editing by hand, press F10.
+save their changes there, except F6: the game always starts in first person
+unless "enabled = 0" is set. After editing by hand, press F10.
 
 UNINSTALL
 Delete the four files from the game folder, and the launch option if you

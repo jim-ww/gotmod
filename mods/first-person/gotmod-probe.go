@@ -325,16 +325,13 @@ func main() {
 		}
 	}
 	on = gotmod.Addr("setTransform") != 0 && gotmod.ReadU64(gotmod.Addr("setTransform"))&0xffff == 0xb848
-	setEnabled(cfg["enabled"] != 0)
-	gotmod.OnKey(vkF6, func() {
-		setEnabled(!on)
-		if on {
-			cfg["enabled"] = 1
-		} else {
-			cfg["enabled"] = 0
-		}
-		save()
-	})
+	// enabled applies at game start; F6 and F10 keep the current state
+	if gotmod.Generation() == 1 {
+		setEnabled(cfg["enabled"] != 0)
+	} else {
+		setEnabled(on)
+	}
+	gotmod.OnKey(vkF6, func() { setEnabled(!on) })
 	gotmod.OnKey(vkPgUp, adjust("fov", 5, 0, 150))
 	gotmod.OnKey(vkPgDn, adjust("fov", -5, 0, 150))
 	gotmod.OnKey(vkInsert, adjust("near", 2, 0, 60))
