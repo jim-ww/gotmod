@@ -89,3 +89,19 @@ func TestRemoveAfterInterruptedApply(t *testing.T) {
 		t.Fatal("not restored")
 	}
 }
+
+func TestRemoveEditedSettings(t *testing.T) {
+	game, mods := t.TempDir(), t.TempDir()
+	md := filepath.Join(mods, "m")
+	write(t, filepath.Join(md, "m.ini"), "fov = 90")
+	if err := Apply(md, game); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(game, "m.ini"), "fov = 120")
+	if err := Remove("m", game); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(game, "m.ini")); got != "<missing>" {
+		t.Fatalf("settings left behind: %q", got)
+	}
+}

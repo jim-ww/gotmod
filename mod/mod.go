@@ -3,7 +3,9 @@
 //
 // Apply backs up every original before touching anything and records
 // hashes in a manifest; remove restores originals only for files that are
-// still exactly what the mod installed. All writes are atomic.
+// still exactly what the mod installed, except settings files (*.ini),
+// which belong to the user and the mod and go away with it. All writes are
+// atomic.
 package mod
 
 import (
@@ -192,7 +194,7 @@ func Remove(name, gameDir string) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if cur != f.NewHash && cur != f.OrigHash {
+		if cur != f.NewHash && cur != f.OrigHash && !isSettings(f.Path) {
 			return fmt.Errorf("%s was changed since the mod was applied, refusing", f.Path)
 		}
 		if f.OrigHash != "" {
@@ -218,6 +220,9 @@ func Remove(name, gameDir string) error {
 	}
 	return os.RemoveAll(modRoot(gameDir, name))
 }
+
+// isSettings reports whether rel is a mod settings file, which users edit.
+func isSettings(rel string) bool { return strings.EqualFold(filepath.Ext(rel), ".ini") }
 
 // Applied lists mods with a manifest in gameDir.
 func Applied(gameDir string) ([]Manifest, error) {
