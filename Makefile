@@ -10,7 +10,7 @@ all: $(ZIP)
 
 dll: $(DLLS)
 
-$(DLLS) &: $(wildcard hook/*.go hook/*.c hook/native/*.c hook/native/*.h) hook/build.sh go.mod go.sum
+$(DLLS) &: $(wildcard hook/*.go hook/*.c hook/native/*.c hook/native/*.h sig/*.go) hook/build.sh go.mod go.sum
 	hook/build.sh
 
 $(ZIP): $(DLLS) $(FP)/gotmod-probe.go $(FP)/gotmod-fp.ini release/README.txt LICENSE cmd/mkzip/main.go
