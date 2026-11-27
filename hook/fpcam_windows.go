@@ -136,6 +136,27 @@ func firstPerson(on bool) error {
 	if err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
+	// optional parts: without them the game's FOV and near clip stay, and
+	// the head is not hidden
+	opt := []struct {
+		d     *detour
+		entry unsafe.Pointer
+		what  string
+	}{
+		{poseDetour, C.fp_pose_entry(), "head hiding"},
+		{fovDetour, C.fp_fov_entry(), "FOV"},
+		{nearDetour, C.fp_near_entry(), "near clip"},
+	}
+	ready := make([]bool, len(opt))
+	for i, o := range opt {
+		if err := o.d.prepare(); err != nil {
+			logf("first person: no %s: %v", o.what, err)
+			continue
+		}
+		ready[i] = true
+	}
+	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
+	C.fp_set_pose_trampoline(poseDetour.tramp)
 	C.fp_init(C.ulonglong(a[1]), C.ulonglong(a[2]), C.ulonglong(a[3]))
 	jmp := make([]byte, setTransformLen) // mov rax, imm64; jmp rax
 	jmp[0], jmp[1] = 0x48, 0xb8
@@ -144,21 +165,13 @@ func firstPerson(on bool) error {
 	if err := applyPatch(target, orig, jmp); err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
-	for _, d := range []*detour{fovDetour, nearDetour, poseDetour} {
-		if err := d.prepare(); err != nil {
-			return err
+	for i, o := range opt {
+		if !ready[i] {
+			continue
 		}
-	}
-	C.fp_set_trampolines(nil, fovDetour.tramp, nearDetour.tramp)
-	C.fp_set_pose_trampoline(poseDetour.tramp)
-	if err := poseDetour.install(C.fp_pose_entry()); err != nil {
-		return err
-	}
-	if err := fovDetour.install(C.fp_fov_entry()); err != nil {
-		return err
-	}
-	if err := nearDetour.install(C.fp_near_entry()); err != nil {
-		return err
+		if err := o.d.install(o.entry); err != nil {
+			logf("first person: no %s: %v", o.what, err)
+		}
 	}
 	C.fp_enable(1)
 	return nil
