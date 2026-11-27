@@ -16,19 +16,44 @@ Everything gotmod writes (game files, saves, settings) is written safely. If the
 ## What you need
 
 - The PC version of the game, Steam build. The hook checks the game's code and refuses to patch anything if your build differs.
-- From the release: `gotmod` (`gotmod.exe` on Windows), `version.dll`, `gotmod-fp.dll` and the `mods` folder.
+- The gotmod release, unpacked into any folder. It looks like this:
 
-In the commands below, `<game>` is your game folder, the one that contains `GhostOfTsushima.exe`. In Steam, right-click the game, then Manage, then Browse local files. If the path contains spaces, put it in quotes.
+  ```
+  gotmod-release/
+    gotmod.exe          the tool (just "gotmod" on Linux)
+    version.dll         the hook
+    gotmod-fp.dll       first-person code, used by the hook
+    mods/
+      first-person/     one folder per mod
+      skip-intro/
+  ```
+
+gotmod has no window. You run it from a terminal:
+- **Windows:** open the release folder in Explorer, click the address bar, type `cmd` and press Enter.
+- **Linux:** open a terminal in the release folder.
+
+You also need your **game folder**, the one that contains `GhostOfTsushima.exe`. In Steam, right-click the game, then Manage, then Browse local files, and copy the path from the file manager. For a default Steam install it is something like:
+
+- Windows: `C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT`
+- Linux: `$HOME/.local/share/Steam/steamapps/common/Ghost of Tsushima DIRECTOR'S CUT` (write `$HOME`, not `~`: `~` doesn't work inside quotes)
+
+Every command below is `gotmod <what to do> <arguments>`. Where it says `<game>`, put your game folder path in double quotes. For example, on Windows:
+
+```
+gotmod mod-list "C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT"
+```
+
+On Linux, write `./gotmod` instead of `gotmod`.
 
 ## Install the hook
 
 The first-person mod needs the hook. The skip-intro mod and the save tool don't.
 
 ```
-gotmod hook-install version.dll <game>
+gotmod hook-install version.dll "<game>"
 ```
 
-This also installs `gotmod-fp.dll`, the first-person code, which must sit next to `version.dll`. gotmod refuses to overwrite a `version.dll` that isn't its own, such as one from another mod.
+This copies `version.dll` and `gotmod-fp.dll` into the game folder. The game loads `version.dll` by itself at startup. gotmod refuses to overwrite a `version.dll` that isn't its own, such as one from another mod.
 
 **Linux / Steam Deck (Proton) only:** in Steam, set the game's launch options to
 
@@ -42,21 +67,27 @@ To check that the hook works, start the game and look for `gotmod-hook.log` in t
 
 ## Install a mod
 
+A mod is a folder inside `mods/`. Its files are copied into the game folder, at the same paths they have inside the mod folder. For example, `mods/skip-intro/movies/cutscene/splash_pc.webm` replaces `<game>/movies/cutscene/splash_pc.webm`. To install, give gotmod the mod's folder and your game folder:
+
 ```
-gotmod mod-apply mods/first-person <game>
-gotmod mod-apply mods/skip-intro <game>
+gotmod mod-apply mods/first-person "<game>"
+gotmod mod-apply mods/skip-intro "<game>"
 ```
+
+Before copying, gotmod backs up every game file the mod replaces into `<game>/gotmod-backup/<mod name>/`, together with a list of what it installed. Don't delete that folder while the mod is installed: it's how removal gets your original files back.
 
 See what is installed:
 
 ```
-gotmod mod-list <game>
+gotmod mod-list "<game>"
 ```
 
-Remove a mod and get the original files back:
+prints one line per installed mod, for example `first-person applied=true files=2`.
+
+Remove a mod by its name (the folder name) and get the original files back:
 
 ```
-gotmod mod-remove first-person <game>
+gotmod mod-remove first-person "<game>"
 ```
 
 If a mod's file has changed since you installed it, for example after a game update, gotmod refuses to remove the mod rather than throw that file away. Settings files (`.ini`) are the exception: they are yours to edit and are removed with the mod.
@@ -92,7 +123,7 @@ During cutscenes the game's camera takes over automatically.
 ## Remove the hook
 
 ```
-gotmod hook-uninstall <game>
+gotmod hook-uninstall "<game>"
 ```
 
 Then clear the Steam launch option if you set it.
