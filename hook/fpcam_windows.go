@@ -29,83 +29,81 @@ import (
 	"unsafe"
 )
 
-const (
-	rvaSetTransform = 0x7ec160
-	rvaUpdateWorld  = 0x7ed500
-	rvaCamGlobal    = 0x1edbe48
-	rvaSetTargetRot = 0x93df50
-	rvaSetFov       = 0x7ec260
-	rvaSetNearClip  = 0x7ec360
-	rvaPose         = 0xb2e750 // writes a character's world-space bones
-	rvaDriverRet    = 0x674381 // return address of the camera driver's SetTransform call
-)
-
-// SetFov prologue: push rbx; sub rsp,20h; ucomiss xmm1,[rcx+670h]; mov rbx,rcx
-var setFovOrig = []byte{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x0f, 0x2e, 0x89, 0x70, 0x06, 0x00, 0x00, 0x48, 0x8b, 0xd9}
-
-// SetNearClip prologue: push rbx; sub rsp,20h; mov rax,[rcx]; mov rbx,rcx; movss [rcx+664h],xmm1
-var setNearOrig = []byte{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd9, 0xf3, 0x0f, 0x11, 0x89, 0x64, 0x06, 0x00, 0x00}
-
-// detour is a function replaced by a jump to entry, with a trampoline so
-// the replacement can call the original.
+// detour is a function (found by name, or at addr with orig set) whose first n bytes (whole instructions, none
+// rip-relative) are replaced by a jump to entry, with a trampoline so the
+// replacement can call the original. The function is found by its sig.Game
+// pattern, which must cover those n bytes without wildcards.
 type detour struct {
-	rva   uint64
+	name  string
+	n     int
+	addr  uint64
 	orig  []byte
 	tramp unsafe.Pointer
 }
 
-// prepare builds the trampoline. The C side must know it before install,
-// since game threads may enter the hook as soon as the jump is written.
+// prepare finds the function and builds the trampoline. The C side must
+// know it before install, since game threads may enter the hook as soon as
+// the jump is written.
 func (d *detour) prepare() error {
 	if d.tramp != nil {
 		return nil
 	}
-	target := uint64(exeBase()) + d.rva
-	d.tramp = C.make_tramp(C.ulonglong(target), (*C.uchar)(unsafe.Pointer(&d.orig[0])), C.int(len(d.orig)))
+	if d.addr == 0 {
+		a, err := addr(d.name)
+		if err != nil {
+			return err
+		}
+		if !fixedPrefix(d.name, d.n) {
+			return fmt.Errorf("%s: pattern does not fix the %d detoured bytes", d.name, d.n)
+		}
+		orig, err := origBytes(a, d.n)
+		if err != nil {
+			return err
+		}
+		d.addr, d.orig = a, orig
+	}
+	d.tramp = C.make_tramp(C.ulonglong(d.addr), (*C.uchar)(unsafe.Pointer(&d.orig[0])), C.int(len(d.orig)))
 	if d.tramp == nil {
-		return fmt.Errorf("detour %x: cannot allocate trampoline", d.rva)
+		return fmt.Errorf("%s: cannot allocate trampoline", d.name)
 	}
 	return nil
 }
 
 func (d *detour) install(entry unsafe.Pointer) error {
 	if d.tramp == nil {
-		return fmt.Errorf("detour %x: not prepared", d.rva)
+		return fmt.Errorf("%s: not prepared", d.name)
 	}
-	return applyPatch(uint64(exeBase())+d.rva, d.orig, absJump(uint64(uintptr(entry)), len(d.orig)))
+	return applyPatch(d.addr, d.orig, absJump(uint64(uintptr(entry)), len(d.orig)))
 }
 
 func (d *detour) remove() error {
-	target := uint64(exeBase()) + d.rva
-	if orig, ok := originals[target]; ok {
-		return writeCode(target, orig)
+	if d.tramp == nil {
+		return nil
+	}
+	if orig, ok := originals[d.addr]; ok {
+		return writeCode(d.addr, orig)
 	}
 	return nil
 }
 
+// prologue lengths: SetFov "push rbx; sub rsp,20h; ucomiss xmm1,[rcx+670h];
+// mov rbx,rcx", SetNearClip "push rbx; sub rsp,20h; mov rax,[rcx];
+// mov rbx,rcx; movss [rcx+664h],xmm1", pose "mov rax,rsp; push rbx;
+// push r12; sub rsp,0b8h; mov [rax+18h],rbp", SetTargetRotation
+// "mov [rsp+8],rbx; push rdi; sub rsp,70h; cmp byte [rcx+148h],1"
 var (
-	rotDetour  = &detour{rva: rvaSetTargetRot, orig: setTargetRotOrig}
-	fovDetour  = &detour{rva: rvaSetFov, orig: setFovOrig}
-	nearDetour = &detour{rva: rvaSetNearClip, orig: setNearOrig}
-	poseDetour = &detour{rva: rvaPose, orig: poseOrig}
+	rotDetour  = &detour{name: "setTargetRot", n: 17}
+	fovDetour  = &detour{name: "setFov", n: 16}
+	nearDetour = &detour{name: "setNearClip", n: 20}
+	poseDetour = &detour{name: "pose", n: 17}
 )
 
-// prologue of the pose function: mov rax,rsp; push rbx; push r12;
-// sub rsp,0b8h; mov [rax+18h],rbp (17 bytes, no rip-relative operands)
-var poseOrig = []byte{0x48, 0x8b, 0xc4, 0x53, 0x41, 0x54, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00, 0x48, 0x89, 0x68, 0x18}
-
-// prologue of SetTargetRotation: mov [rsp+8],rbx; push rdi; sub rsp,70h;
-// cmp byte [rcx+148h],1 (17 bytes, no rip-relative operands)
-var setTargetRotOrig = []byte{0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x70, 0x80, 0xb9, 0x48, 0x01, 0x00, 0x00, 0x01}
-
-// original first 12 bytes of SetTransform; the detour refuses to install
-// on any other game build
-var setTransformOrig = []byte{0x0f, 0x10, 0x02, 0x0f, 0x11, 0x81, 0x00, 0x01, 0x00, 0x00, 0x0f, 0x10}
+// setTransformLen bytes of SetTransform are replaced by a jump to the
+// plugin, which reimplements it.
+const setTransformLen = 12
 
 // firstPerson installs (on) or removes the SetTransform detour.
 func firstPerson(on bool) error {
-	base := uint64(exeBase())
-	target := base + rvaSetTransform
 	if !on {
 		C.fp_enable(0)
 		for _, d := range []*detour{fovDetour, nearDetour, poseDetour} {
@@ -113,17 +111,37 @@ func firstPerson(on bool) error {
 				return err
 			}
 		}
+		target, err := addr("setTransform")
+		if err != nil {
+			return nil
+		}
 		if _, ok := originals[target]; !ok {
 			return nil
 		}
 		return writeCode(target, originals[target])
 	}
-	C.fp_init(C.ulonglong(base+rvaCamGlobal), C.ulonglong(base+rvaUpdateWorld), C.ulonglong(base+rvaDriverRet))
-	jmp := make([]byte, 12) // mov rax, imm64; jmp rax
+	var a [4]uint64
+	for i, name := range []string{"setTransform", "camGlobal", "updateWorld", "driverRet"} {
+		v, err := addr(name)
+		if err != nil {
+			return fmt.Errorf("first person: %w", err)
+		}
+		a[i] = v
+	}
+	target := a[0]
+	if !fixedPrefix("setTransform", setTransformLen) {
+		return fmt.Errorf("first person: setTransform pattern does not fix the patched bytes")
+	}
+	orig, err := origBytes(target, setTransformLen)
+	if err != nil {
+		return fmt.Errorf("first person: %w", err)
+	}
+	C.fp_init(C.ulonglong(a[1]), C.ulonglong(a[2]), C.ulonglong(a[3]))
+	jmp := make([]byte, setTransformLen) // mov rax, imm64; jmp rax
 	jmp[0], jmp[1] = 0x48, 0xb8
 	binary.LittleEndian.PutUint64(jmp[2:], uint64(uintptr(C.fp_entry())))
 	jmp[10], jmp[11] = 0xff, 0xe0
-	if err := applyPatch(target, setTransformOrig, jmp); err != nil {
+	if err := applyPatch(target, orig, jmp); err != nil {
 		return fmt.Errorf("first person: %w", err)
 	}
 	for _, d := range []*detour{fovDetour, nearDetour, poseDetour} {

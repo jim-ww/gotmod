@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"time"
 )
 
@@ -28,7 +29,7 @@ import (
 //	locate <x,y,z|expr> <dz> <radius>  find vectors near a point inside the last snap, with paths
 //	wait <ms>
 //
-// expr: exe+<hex rva> | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
+// expr: exe+<hex rva> | @name (a sig.Game address) | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
 
 const vkF10 = 0x79
 
@@ -272,6 +273,18 @@ func (p *exprParser) term() (uint64, error) {
 			return 0, fmt.Errorf("cannot read pointer at %x", v)
 		}
 		return ptr, nil
+	}
+	if p.s[p.i] == '@' {
+		j := p.i + 1
+		for j < len(p.s) && (unicode.IsLetter(rune(p.s[j])) || unicode.IsDigit(rune(p.s[j]))) {
+			j++
+		}
+		a, err := addr(p.s[p.i+1 : j])
+		if err != nil {
+			return 0, err
+		}
+		p.i = j
+		return a, nil
 	}
 	if strings.HasPrefix(p.s[p.i:], "exe") {
 		p.i += 3

@@ -723,13 +723,14 @@ void fp_view_config(float fov_deg, float clip) {
 
 // Hooks installed by the host (fp_hook.h).
 static const struct fp_hook hooks[] = {
-	// the pose function's call exe+edf5b0(out, src, count), which computes
+	// the pose function's call (exe+b2e877 in 1053.8.1212.1408) to
+	// exe+edf5b0(out, src, count), which computes
 	// the model-space pose: hiding there, before the game derives world
 	// bones and skinning data from it, hides the head everywhere
-	{FP_HOOK_CALL, 0xb2e877, 5, {0xe8, 0x34, 0x0d, 0x3b, 0x00}, "model pose"},
+	{FP_HOOK_CALL, "e8 ?? ?? ?? ?? 48 8b 8b 80 00 00 00 48 8b bc 24 a8 00 00 00", 5, "model pose"},
 };
 
-int fp_hooks(const struct fp_hook **out) {
+int fp_sig_hooks(const struct fp_hook **out) {
 	*out = hooks;
 	return sizeof hooks / sizeof hooks[0];
 }

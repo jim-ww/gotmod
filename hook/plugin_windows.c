@@ -168,7 +168,7 @@ void gen_set(int k, void *orig, int index) {
 }
 
 // plugin_hook returns hook i of the loaded plugin, or 0 past the end.
-int plugin_hook(int i, int *kind, unsigned int *rva, int *len, unsigned char *orig, const char **name) {
+int plugin_hook(int i, int *kind, const char **pattern, int *len, const char **name) {
 	const struct fp_hook *hs;
 	if (!cur || !cur->hooks)
 		return 0;
@@ -176,9 +176,8 @@ int plugin_hook(int i, int *kind, unsigned int *rva, int *len, unsigned char *or
 	if (i < 0 || i >= n)
 		return 0;
 	*kind = hs[i].kind;
-	*rva = hs[i].rva;
+	*pattern = hs[i].pattern;
 	*len = hs[i].len;
-	memcpy(orig, hs[i].orig, sizeof hs[i].orig);
 	*name = hs[i].name;
 	return 1;
 }
@@ -399,7 +398,7 @@ const char *plugin_load(const wchar_t *path) {
 	SYM(enable, "fp_enable")
 	SYM(body_enable, "fp_body_enable")
 	SYM(driver, "fp_driver")
-	*(FARPROC *)&p.hooks = GetProcAddress(m, "fp_hooks");
+	*(FARPROC *)&p.hooks = GetProcAddress(m, "fp_sig_hooks");
 	*(FARPROC *)&p.hook = GetProcAddress(m, "fp_hook");
 	if (!p.hooks || !p.hook)
 		p.hooks = NULL, p.hook = NULL;

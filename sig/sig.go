@@ -69,6 +69,19 @@ func Compile(s string) (*Pattern, error) {
 
 func (p *Pattern) Len() int { return len(p.b) }
 
+// FixedPrefix reports whether the first n bytes have no wildcards.
+func (p *Pattern) FixedPrefix(n int) bool {
+	if n > len(p.mask) {
+		return false
+	}
+	for _, m := range p.mask[:n] {
+		if m == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // MatchAt reports whether p matches d[i:].
 func (p *Pattern) MatchAt(d []byte, i int) bool {
 	if i < 0 || i+len(p.b) > len(d) {

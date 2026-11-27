@@ -34,3 +34,14 @@ func TestCompile(t *testing.T) {
 		}
 	}
 }
+
+// TestGame checks the table against the installed game, if there is one.
+func TestGame(t *testing.T) {
+	c, err := FromFile("../../GhostOfTsushima.exe")
+	if err != nil {
+		t.Skip(err)
+	}
+	if _, err := c.ResolveAll(Game); err != nil {
+		t.Error(err)
+	}
+}

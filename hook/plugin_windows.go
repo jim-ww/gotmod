@@ -4,7 +4,7 @@ package main
 #include <wchar.h>
 int plugin_unload(void);
 const char *plugin_load(const wchar_t *path);
-int plugin_hook(int i, int *kind, unsigned int *rva, int *len, unsigned char *orig, const char **name);
+int plugin_hook(int i, int *kind, const char **pattern, int *len, const char **name);
 void *gen_entry(int k);
 void gen_set(int k, void *orig, int index);
 void *alloc_near(unsigned long long addr);
@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"gotmod/sig"
 )
 
 // The first-person plugin is loaded from a copy, so the original file in
@@ -99,19 +101,21 @@ var genInstalled [genSlots]*genHook
 func syncPluginHooks() {
 	var want []genHook
 	names := map[uint64]string{}
+	base := uint64(exeBase())
 	for i := 0; ; i++ {
 		var kind, n C.int
-		var rva C.uint
-		var orig [32]C.uchar
-		var name *C.char
-		if C.plugin_hook(C.int(i), &kind, &rva, &n, &orig[0], &name) == 0 {
+		var pat, name *C.char
+		if C.plugin_hook(C.int(i), &kind, &pat, &n, &name) == 0 {
 			break
 		}
-		h := genHook{kind: int(kind), rva: uint64(rva), orig: C.GoBytes(unsafe.Pointer(&orig[0]), n)}
+		h, err := pluginHookSite(int(kind), C.GoString(pat), int(n))
+		if err != nil {
+			logf("plugin: hook %s: %v", C.GoString(name), err)
+			h = genHook{kind: -1} // keeps the plugin's indexes
+		}
 		want = append(want, h)
 		names[h.rva] = C.GoString(name)
 	}
-	base := uint64(exeBase())
 	// remove hooks the plugin dropped or changed
 	for k, h := range genInstalled {
 		if h == nil {
@@ -135,6 +139,9 @@ func syncPluginHooks() {
 		logf("plugin: removed hook exe+%x", h.rva)
 	}
 	for i, w := range want {
+		if w.kind < 0 {
+			continue
+		}
 		k := -1
 		for j, h := range genInstalled {
 			if h != nil && h.kind == w.kind && h.rva == w.rva {
@@ -171,6 +178,29 @@ func syncPluginHooks() {
 	}
 }
 
+// pluginHookSite finds a plugin hook's site and its original bytes.
+func pluginHookSite(kind int, pat string, n int) (genHook, error) {
+	if n <= 0 || n > 64 {
+		return genHook{}, fmt.Errorf("bad length %d", n)
+	}
+	p, err := sig.Compile(pat)
+	if err != nil {
+		return genHook{}, err
+	}
+	if p.Len() < n || (kind == hookDetour && !p.FixedPrefix(n)) {
+		return genHook{}, fmt.Errorf("pattern does not cover the %d hooked bytes", n)
+	}
+	rva, err := findPattern(pat)
+	if err != nil {
+		return genHook{}, err
+	}
+	orig, err := origBytes(uint64(exeBase())+rva, n)
+	if err != nil {
+		return genHook{}, err
+	}
+	return genHook{kind: kind, rva: rva, orig: orig}, nil
+}
+
 // callTarget decodes the target of the "call rel32" bytes b at addr.
 func callTarget(addr uint64, b []byte) uint64 {
 	return addr + 5 + uint64(int64(int32(binary.LittleEndian.Uint32(b[1:5]))))
@@ -201,7 +231,7 @@ func installGenHook(k, index int, h *genHook) error {
 		C.gen_set(C.int(k), unsafe.Pointer(uintptr(callTarget(addr, h.orig))), C.int(index))
 		return applyPatch(addr, h.orig, repl)
 	case hookDetour:
-		h.d = &detour{rva: h.rva, orig: h.orig}
+		h.d = &detour{name: fmt.Sprintf("exe+%x", h.rva), n: len(h.orig), addr: addr, orig: h.orig}
 		if err := h.d.prepare(); err != nil {
 			return err
 		}

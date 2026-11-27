@@ -55,7 +55,7 @@ func syncBody() {
 
 // player returns the character the camera follows.
 func player() uint64 {
-	cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
+	cam := gotmod.ReadU64(gotmod.Addr("camGlobal"))
 	if cam == 0 {
 		return 0
 	}
@@ -148,7 +148,7 @@ func watchKill() {
 // straight ahead.
 func calibrateEye() {
 	p := player()
-	cam := gotmod.ReadU64(gotmod.ExeBase() + 0x1edbe48)
+	cam := gotmod.ReadU64(gotmod.Addr("camGlobal"))
 	if p == 0 || cam == 0 || !on {
 		gotmod.Log("fp: calibrate: first person is off")
 		return
@@ -324,7 +324,7 @@ func main() {
 			save()
 		}
 	}
-	on = gotmod.ReadU64(gotmod.ExeBase()+0x7ec160)&0xffff == 0xb848
+	on = gotmod.Addr("setTransform") != 0 && gotmod.ReadU64(gotmod.Addr("setTransform"))&0xffff == 0xb848
 	setEnabled(cfg["enabled"] != 0)
 	gotmod.OnKey(vkF6, func() {
 		setEnabled(!on)

@@ -101,7 +101,9 @@ var scriptExports = interp.Exports{
 		"ReadF32": reflect.ValueOf(scriptReadF32),
 		"Write":   reflect.ValueOf(writeData),
 		"ExeBase": reflect.ValueOf(func() uint64 { return uint64(exeBase()) }),
-		"Sleep":   reflect.ValueOf(func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }),
+		// Addr(name) is the address of a sig.Game entry, 0 if not found.
+		"Addr":  reflect.ValueOf(scriptAddr),
+		"Sleep": reflect.ValueOf(func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }),
 		// FirstPerson(on) installs/removes the camera detour;
 		// FirstPersonConfig(bonesOff, boneIdx, fwdCm, upCm) tunes it live.
 		"FirstPerson":       reflect.ValueOf(firstPerson),
