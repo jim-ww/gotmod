@@ -37,4 +37,4 @@ PROBLEMS
   alone instead of crashing it.
 - Some antivirus programs flag unsigned DLLs that patch games.
 
-License: GPL-3.0-only, see LICENSE. Source: <add link>
+License: GPL-3.0-only, see LICENSE. Source: https://github.com/jim-ww/gotmod
