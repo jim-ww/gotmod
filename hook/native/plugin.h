@@ -2,6 +2,9 @@
 // (version.dll) loads it, reloads it on F10 when the file changed, and
 // calls these optional exports:
 //
+//	void gm_init(unsigned long long (*addr)(const char *name))
+//	    right after loading; addr returns a game address found by pattern
+//	    (the names in gotmod/sig/game.go), 0 if not found
 //	int gm_hooks(const struct gm_hook **out)
 //	    hooks to install; returns their count
 //	unsigned long long gm_hook(int index, rcx, rdx, r8, r9, void *original)

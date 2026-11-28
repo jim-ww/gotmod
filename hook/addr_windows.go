@@ -1,9 +1,16 @@
 package main
 
+/*
+#include <stdlib.h>
+void host_set_addr(const char *name, unsigned long long v);
+*/
+import "C"
+
 import (
 	"encoding/binary"
 	"fmt"
 	"sync"
+	"unsafe"
 
 	"gotmod/sig"
 )
@@ -69,6 +76,11 @@ func resolveAddrs() {
 	addrMu.Lock()
 	addrRVA = got
 	addrMu.Unlock()
+	for name, rva := range got {
+		cs := C.CString(name)
+		C.host_set_addr(cs, C.ulonglong(uint64(exeBase())+rva))
+		C.free(unsafe.Pointer(cs))
+	}
 	if err != nil {
 		logf("addresses: %v", err)
 	}

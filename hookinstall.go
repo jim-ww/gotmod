@@ -13,8 +13,8 @@ import (
 var hookMarker = []byte("gotmod-hook.log")
 
 const (
-	hookName   = "version.dll"
-	pluginName = "gotmod-fp.dll"
+	hookName      = "version.dll"
+	pluginPattern = "gotmod-*.dll" // plugins, loaded by the hook
 )
 
 func isOurHook(path string) (bool, error) {
@@ -43,11 +43,15 @@ func hookInstall(dll, gameDir string) error {
 			return fmt.Errorf("%s exists and is not ours, refusing to overwrite", dst)
 		}
 	}
-	// the first-person plugin goes first: a running game picks it up on
+	// the plugins next to it go first: a running game picks them up on
 	// F10, a new version.dll only on restart
-	plugin := filepath.Join(filepath.Dir(dll), pluginName)
-	if pb, err := os.ReadFile(plugin); err == nil {
-		pdst := filepath.Join(gameDir, pluginName)
+	plugins, _ := filepath.Glob(filepath.Join(filepath.Dir(dll), pluginPattern))
+	for _, plugin := range plugins {
+		pb, err := os.ReadFile(plugin)
+		if err != nil {
+			return err
+		}
+		pdst := filepath.Join(gameDir, filepath.Base(plugin))
 		if err := atomicfile.WriteFile(pdst, pb, 0o644); err != nil {
 			return err
 		}
@@ -77,11 +81,12 @@ func hookUninstall(gameDir string) error {
 		return err
 	}
 	fmt.Println("removed", dst)
-	plugin := filepath.Join(gameDir, pluginName)
-	if err := os.Remove(plugin); err == nil {
+	plugins, _ := filepath.Glob(filepath.Join(gameDir, pluginPattern))
+	for _, plugin := range plugins {
+		if err := os.Remove(plugin); err != nil {
+			return err
+		}
 		fmt.Println("removed", plugin)
-	} else if !os.IsNotExist(err) {
-		return err
 	}
 	return nil
 }

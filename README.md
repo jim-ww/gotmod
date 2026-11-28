@@ -38,7 +38,7 @@ Plugin and script changes apply on F10 without a restart; `version.dll` changes 
 ## CLI
 
 ```
-gotmod hook-install <version.dll> <game> | hook-uninstall <game>
+gotmod hook-install <version.dll> <game> | hook-uninstall <game>   # with the gotmod-*.dll plugins next to it
 gotmod mod-apply <moddir> <game> | mod-remove <name> <game> | mod-list <game>
 gotmod info <archive>... | list <archive> | extract <archive> <outdir> [filter]
 gotmod sig-check <game>

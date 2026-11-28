@@ -176,6 +176,33 @@ static void *const gen_entries[NGEN] = {host_gen0, host_gen1, host_gen2, host_ge
 
 void *gen_entry(int k) { return k >= 0 && k < NGEN ? gen_entries[k] : NULL; }
 
+// Game addresses found by pattern (sig.Game), for gm_init.
+#define NADDR 32
+static struct {
+	char name[32];
+	unsigned long long v;
+} addrs[NADDR];
+static int naddr;
+
+void host_set_addr(const char *name, unsigned long long v) {
+	for (int i = 0; i < naddr; i++)
+		if (!strcmp(addrs[i].name, name)) {
+			addrs[i].v = v;
+			return;
+		}
+	if (naddr < NADDR && strlen(name) < sizeof addrs[0].name) {
+		strcpy(addrs[naddr].name, name);
+		addrs[naddr++].v = v;
+	}
+}
+
+static unsigned long long host_addr(const char *name) {
+	for (int i = 0; i < naddr; i++)
+		if (!strcmp(addrs[i].name, name))
+			return addrs[i].v;
+	return 0;
+}
+
 // plugins_present and plugins_resize forward the swap chain hooks
 // (present_windows.c) to every loaded plugin.
 void plugins_present(void *sc, void *queue) {
@@ -436,6 +463,10 @@ const char *plugin_load(int s, const wchar_t *path) {
 	*(FARPROC *)&g.unload = GetProcAddress(m, "gm_unload");
 	if (!g.hooks || !g.hook)
 		g.hooks = NULL, g.hook = NULL;
+	void (*init)(unsigned long long (*)(const char *));
+	*(FARPROC *)&init = GetProcAddress(m, "gm_init");
+	if (init)
+		init(host_addr);
 	if (s == 0) {
 		struct plugin p = {m};
 		SYM(set_transform, "fp_set_transform")
