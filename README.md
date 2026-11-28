@@ -6,7 +6,7 @@ Modding tools for **Ghost of Tsushima DIRECTOR'S CUT** (PC, Steam build): an in-
 
 | Path | What |
 |---|---|
-| `hook/` | `version.dll` proxy (Go c-shared + C). Loads into the game, finds the code it patches by byte pattern, and patches it with all other game threads suspended. Runs `gotmod-probe.go` at game start and on F10. |
+| `hook/` | `version.dll` proxy (Go c-shared + C). Loads into the game, finds the code it patches by byte pattern, and patches it with all other game threads suspended. Runs the `gotmod-*.go` scripts at game start and on F10. |
 | `hook/native/` | First-person plugin `gotmod-fp.dll` (plain C): camera, body follow, head hiding. The hook owns the detours and forwards them here; on F10 it reloads the plugin if the file changed. Extra hooks are listed in `fp_hooks` (`fp_hook.h`). |
 | `mods/first-person/` | The first-person script (`gotmod-probe.go`) and settings (`gotmod-fp.ini`). |
 | `mods/skip-intro/` | A file mod: replaces the splash video. |
@@ -49,12 +49,12 @@ gotmod save-info <file.sav>... | save-ngplus <in.sav> <out.sav> on|off
 
 ## Scripts
 
-`<game>/gotmod-probe.go` is a Go `package main` run by [yaegi](https://github.com/traefik/yaegi); it imports `gotmod`:
+Every `<game>/gotmod-*.go` is a Go `package main` run by [yaegi](https://github.com/traefik/yaegi) in its own interpreter; it imports `gotmod`:
 
 | Function | What it does |
 |---|---|
 | `Log(format, args...)` | write to `gotmod-hook.log` |
-| `OnKey(vk, fn)` | run `fn` on key press; cleared on every F10 |
+| `OnKey(vk, fn)` | run `fn` on key press (several scripts may share a key); cleared on every F10 |
 | `ExeBase()`, `GameDir()` | exe load address, game folder |
 | `Addr(name)` | address of a `sig.Game` entry, 0 if not found |
 | `Read(addr, n)`, `ReadU64`, `ReadF32` | read game memory (`nil`/0 if unmapped) |
@@ -78,7 +78,7 @@ and update `sig/game.go` (plugin hooks: `hooks` in `hook/native/fpcam.c`). Struc
 
 ## Debugging
 
-- `GOTMOD_DEV=1` in the game's environment enables the camera finder (F7, F8, F9) and `gotmod-probe.txt` line probes on F10 when there is no `gotmod-probe.go`.
+- `GOTMOD_DEV=1` in the game's environment enables the camera finder (F7, F8, F9) and `gotmod-probe.txt` line probes on F10 when there are no `gotmod-*.go` scripts.
 - `debug = 1` in `gotmod-fp.ini` enables the first-person recorder (F11 writes `gotmod-rec-N.bin` for `cmd/recdiff`), End to toggle body follow, and extra log lines.
 
 ## Support the project

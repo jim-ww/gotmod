@@ -12,13 +12,14 @@ import (
 	"github.com/traefik/yaegi/stdlib"
 )
 
-// Scripts: gotmod-probe.go next to the exe runs in a yaegi interpreter at
-// game start and again on each F10, so script changes need no game restart.
-// Scripts import "gotmod" for the functions below.
+// Scripts: every gotmod-*.go next to the exe runs in its own yaegi
+// interpreter at game start and again on each F10, so script changes need
+// no game restart. Scripts import "gotmod" for the functions below.
 
-func scriptPath() string {
+func scriptPaths() []string {
 	exe, _ := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "gotmod-probe.go")
+	m, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), "gotmod-*.go"))
+	return m
 }
 
 func scriptRead(addr uint64, n int) []byte {
@@ -49,12 +50,12 @@ var scriptGen atomic.Int64
 // Hotkeys registered by the current script; cleared before each F10 run.
 var (
 	keyMu       sync.Mutex
-	keyHandlers = map[int]func(){}
+	keyHandlers = map[int][]func(){}
 )
 
 func onKey(vk int, fn func()) {
 	keyMu.Lock()
-	keyHandlers[vk] = fn
+	keyHandlers[vk] = append(keyHandlers[vk], fn)
 	keyMu.Unlock()
 }
 
@@ -64,22 +65,24 @@ func pollScriptKeys() {
 	for {
 		time.Sleep(30 * time.Millisecond)
 		keyMu.Lock()
-		hs := make(map[int]func(), len(keyHandlers))
-		for k, f := range keyHandlers {
-			hs[k] = f
+		hs := make(map[int][]func(), len(keyHandlers))
+		for k, fs := range keyHandlers {
+			hs[k] = fs
 		}
 		keyMu.Unlock()
-		for k, f := range hs {
+		for k, fs := range hs {
 			down := keyDown(k)
 			if down && !prev[k] {
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							logf("script key %#x: panic: %v", k, r)
-						}
+				for _, f := range fs {
+					func() {
+						defer func() {
+							if r := recover(); r != nil {
+								logf("script key %#x: panic: %v", k, r)
+							}
+						}()
+						f()
 					}()
-					f()
-				}()
+				}
 			}
 			prev[k] = down
 		}
@@ -129,34 +132,41 @@ var scriptExports = interp.Exports{
 	},
 }
 
-// runScript returns false if there is no script file.
-func runScript() bool {
-	path := scriptPath()
-	if _, err := os.Stat(path); err != nil {
+// runScripts returns false if there are no script files.
+func runScripts() bool {
+	paths := scriptPaths()
+	if len(paths) == 0 {
 		return false
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			logf("script: panic: %v", r)
-		}
-	}()
 	keyMu.Lock()
 	clear(keyHandlers)
 	keyMu.Unlock()
 	scriptGen.Add(1)
+	for _, p := range paths {
+		runScript(p)
+	}
+	return true
+}
+
+func runScript(path string) {
+	name := filepath.Base(path)
+	defer func() {
+		if r := recover(); r != nil {
+			logf("script %s: panic: %v", name, r)
+		}
+	}()
 	i := interp.New(interp.Options{})
 	if err := i.Use(stdlib.Symbols); err != nil {
-		logf("script: %v", err)
-		return true
+		logf("script %s: %v", name, err)
+		return
 	}
 	if err := i.Use(scriptExports); err != nil {
-		logf("script: %v", err)
-		return true
+		logf("script %s: %v", name, err)
+		return
 	}
 	start := time.Now()
 	if _, err := i.EvalPath(path); err != nil {
-		logf("script: %v", err)
+		logf("script %s: %v", name, err)
 	}
-	logf("script: done in %v", time.Since(start).Round(time.Millisecond))
-	return true
+	logf("script %s: done in %v", name, time.Since(start).Round(time.Millisecond))
 }

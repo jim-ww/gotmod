@@ -45,7 +45,7 @@ func init() {
 		resolveAddrs()
 		reloadPlugin()
 		go pollScriptKeys()
-		runScript()
+		runScripts()
 		if devMode() {
 			go camFind()
 		}
@@ -57,13 +57,13 @@ func init() {
 // gotmod-probe.txt) when the game runs with GOTMOD_DEV=1.
 func devMode() bool { return os.Getenv("GOTMOD_DEV") == "1" }
 
-// reloadKeys reloads the plugin and the script on F10.
+// reloadKeys reloads the plugin and the scripts on F10.
 func reloadKeys() {
 	keys := make(chan int, 4)
 	go pollKeys(keys, vkF10)
 	for range keys {
 		reloadPlugin()
-		if !runScript() && devMode() {
+		if !runScripts() && devMode() {
 			runProbe()
 		}
 	}
