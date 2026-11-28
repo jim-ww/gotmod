@@ -789,6 +789,8 @@ static const struct fp_hook hooks[] = {
 	// the model-space pose: hiding there, before the game derives world
 	// bones and skinning data from it, hides the head everywhere
 	{FP_HOOK_CALL, "e8 ?? ?? ?? ?? 48 8b 8b 80 00 00 00 48 8b bc 24 a8 00 00 00", 5, "model pose"},
+	// a character receives a hit: (entity, hit info), exe+694440 in 1053.8.1212.1408
+	{FP_HOOK_DETOUR, "40 55 53 56 57 41 55 41 56 48 8d 6c 24 a8 48 81 ec 58 01 00 00", 14, "hit"},
 };
 
 int fp_sig_hooks(const struct fp_hook **out) {
@@ -800,6 +802,14 @@ typedef unsigned long long (*fn4)(unsigned long long, unsigned long long, unsign
 
 unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,
 			   void *orig) {
+	if (i == 1) {
+		float old = *(float *)(a + 0x1974);
+		unsigned long long r = ((fn4)orig)(a, b, c, d);
+		float hp = *(float *)(a + 0x1974);
+		plog("hit %llx hp %.1f -> %.1f / %.1f, info %x %08x %.2f %.2f", a, old, hp, *(float *)(a + 0x1970),
+		     *(unsigned *)(b + 0x2c), *(unsigned *)(b + 0x90), *(float *)(b + 0x94), *(float *)(b + 0x98));
+		return r;
+	}
 	unsigned long long r = ((fn4)orig)(a, b, c, d);
 	// the model pose for the player's pose call in progress: rcx is its
 	// output, indexed like the pose call's bones
