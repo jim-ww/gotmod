@@ -50,6 +50,8 @@ struct gplugin {
 	HMODULE mod;
 	int (*hooks)(const struct gm_hook **);
 	hook_fn hook;
+	void (*present)(void *, void *);
+	void (*resize)(void *);
 	void (*unload)(void);
 };
 static struct gplugin gplugs[NPLUG];
@@ -173,6 +175,28 @@ static void *const gen_entries[NGEN] = {host_gen0, host_gen1, host_gen2, host_ge
 					host_gen4, host_gen5, host_gen6, host_gen7};
 
 void *gen_entry(int k) { return k >= 0 && k < NGEN ? gen_entries[k] : NULL; }
+
+// plugins_present and plugins_resize forward the swap chain hooks
+// (present_windows.c) to every loaded plugin.
+void plugins_present(void *sc, void *queue) {
+	for (int s = 0; s < NPLUG; s++) {
+		InterlockedIncrement(&inflight[s]);
+		struct gplugin *p = glive[s];
+		if (p && p->present)
+			p->present(sc, queue);
+		InterlockedDecrement(&inflight[s]);
+	}
+}
+
+void plugins_resize(void *sc) {
+	for (int s = 0; s < NPLUG; s++) {
+		InterlockedIncrement(&inflight[s]);
+		struct gplugin *p = glive[s];
+		if (p && p->resize)
+			p->resize(sc);
+		InterlockedDecrement(&inflight[s]);
+	}
+}
 
 // gen_set sets slot k's original, its plugin and the plugin's index for it;
 // called before the slot's patch is written.
@@ -407,6 +431,8 @@ const char *plugin_load(int s, const wchar_t *path) {
 	struct gplugin g = {m};
 	*(FARPROC *)&g.hooks = GetProcAddress(m, "gm_hooks");
 	*(FARPROC *)&g.hook = GetProcAddress(m, "gm_hook");
+	*(FARPROC *)&g.present = GetProcAddress(m, "gm_present");
+	*(FARPROC *)&g.resize = GetProcAddress(m, "gm_resize");
 	*(FARPROC *)&g.unload = GetProcAddress(m, "gm_unload");
 	if (!g.hooks || !g.hook)
 		g.hooks = NULL, g.hook = NULL;
