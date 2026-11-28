@@ -618,11 +618,47 @@ static float near_cm;
 
 static int is_fp_camera(char *cam) { return fp_enabled && gameplay_cam && cam == *(char *volatile *)cam_global; }
 
+// The game changes the FOV all the time (aiming a bow zooms in, sprinting
+// widens). Those changes are kept as a ratio to its normal FOV, the value
+// it requests most often, learned with a decaying histogram (half-life
+// about 3 minutes at 60 fps).
+#define FOV_BIN 0.25f // degrees
+#define FOV_BINS 600  // up to 150 degrees vertical
+static float fov_hist[FOV_BINS];
+static float fov_ref; // learned normal vertical FOV, degrees; 0 = not yet
+
+static float learn_fov_ref(float vdeg) {
+	int b = (int)(vdeg / FOV_BIN);
+	if (b < 0 || b >= FOV_BINS)
+		return fov_ref;
+	int best = 0;
+	for (int i = 0; i < FOV_BINS; i++) {
+		fov_hist[i] *= 0.99994f;
+		if (fov_hist[i] > fov_hist[best])
+			best = i;
+	}
+	fov_hist[b] += 1;
+	if (fov_hist[b] > fov_hist[best])
+		best = b;
+	if (fov_hist[best] < 30) // about half a second of frames
+		return fov_ref;
+	float ref = (best + 0.5f) * FOV_BIN;
+	if (fabsf(ref - fov_ref) >= 0.5f)
+		plog("fov: game's normal vertical fov %.2f deg", ref);
+	return fov_ref = ref;
+}
+
 void fp_set_fov(char *cam, float vfov) {
 	if (fov_h > 0 && is_fp_camera(cam)) {
 		float aspect = *(float *)(cam + 0x67c);
-		if (aspect > 0.1f)
-			vfov = 2 * atanf(tanf(fov_h * 3.14159265f / 360) / aspect);
+		float ref = learn_fov_ref(vfov * 180 / 3.14159265f);
+		if (aspect > 0.1f) {
+			float k = ref > 0 ? tanf(vfov / 2) / tanf(ref * 3.14159265f / 360) : 1;
+			float t = tanf(fov_h * 3.14159265f / 360) * k;
+			if (t > 11.43f) // 170 degrees horizontal
+				t = 11.43f;
+			vfov = 2 * atanf(t / aspect);
+		}
 	}
 	set_fov_orig(cam, vfov);
 }
