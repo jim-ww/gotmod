@@ -2,11 +2,11 @@ package main
 
 /*
 #include <wchar.h>
-int plugin_unload(void);
-const char *plugin_load(const wchar_t *path);
-int plugin_hook(int i, int *kind, const char **pattern, int *len, const char **name);
+int plugin_unload(int s);
+const char *plugin_load(int s, const wchar_t *path);
+int plugin_hook(int s, int i, int *kind, const char **pattern, int *len, const char **name);
 void *gen_entry(int k);
-void gen_set(int k, void *orig, int index);
+void gen_set(int k, void *orig, int plugin, int index);
 void *alloc_near(unsigned long long addr);
 */
 import "C"
@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -24,34 +26,99 @@ import (
 	"gotmod/sig"
 )
 
-// The first-person plugin is loaded from a copy, so the original file in
-// the game directory can be replaced while the game runs.
-const pluginName = "gotmod-fp.dll"
-
-var (
-	pluginStamp string // size and mtime of the loaded plugin file
-	pluginCopy  string
-	pluginN     int
+// Plugins are the gotmod-*.dll files next to the exe (native/plugin.h).
+// Each is loaded from a copy, so the file in the game directory can be
+// replaced while the game runs. Slot 0 is the first-person plugin.
+const (
+	fpPluginName = "gotmod-fp.dll"
+	maxPlugins   = 8 // NPLUG in plugin_windows.c
 )
 
-// reloadPlugin loads the plugin, or reloads it when its file changed.
-func reloadPlugin() {
-	src := filepath.Join(gameDir(), pluginName)
+type plugin struct {
+	name  string
+	stamp string // size and mtime of the loaded file
+	copy  string
+}
+
+var (
+	plugins [maxPlugins]*plugin // by slot
+	pluginN int
+)
+
+// reloadPlugins loads new plugins, reloads changed ones and unloads those
+// whose file is gone.
+func reloadPlugins() {
+	files, _ := filepath.Glob(filepath.Join(gameDir(), "gotmod-*.dll"))
+	sort.Strings(files)
+	want := map[string]bool{}
+	for _, f := range files {
+		want[strings.ToLower(filepath.Base(f))] = true
+	}
+	for s, p := range plugins {
+		if p != nil && !want[p.name] {
+			if unloadPlugin(s) {
+				syncPluginHooks(s)
+				logf("plugin: unloaded %s", p.name)
+			}
+		}
+	}
+	for _, f := range files {
+		name := strings.ToLower(filepath.Base(f))
+		s := slotOf(name)
+		if s < 0 {
+			logf("plugin: no free slot for %s", name)
+			continue
+		}
+		reloadPlugin(s, f)
+	}
+}
+
+// slotOf returns the slot plugin name has or gets, -1 if none is free.
+func slotOf(name string) int {
+	if name == fpPluginName {
+		return 0
+	}
+	free := -1
+	for s := 1; s < maxPlugins; s++ {
+		if plugins[s] != nil && plugins[s].name == name {
+			return s
+		}
+		if plugins[s] == nil && free < 0 {
+			free = s
+		}
+	}
+	return free
+}
+
+// unloadPlugin unloads slot s. Its hooks stay installed, calling the
+// original code, until syncPluginHooks(s).
+func unloadPlugin(s int) bool {
+	if C.plugin_unload(C.int(s)) != 0 {
+		logf("plugin: game threads stayed inside %s, keeping it", plugins[s].name)
+		return false
+	}
+	os.Remove(plugins[s].copy)
+	plugins[s] = nil
+	return true
+}
+
+// reloadPlugin loads the plugin file src into slot s, or reloads it when
+// the file changed.
+func reloadPlugin(s int, src string) {
+	name := strings.ToLower(filepath.Base(src))
 	fi, err := os.Stat(src)
 	if err != nil {
 		logf("plugin: %v", err)
 		return
 	}
 	stamp := fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
-	if stamp == pluginStamp {
-		return
-	}
-	if C.plugin_unload() != 0 {
-		logf("plugin: game threads stayed inside, keeping the old one")
-		return
-	}
-	if pluginCopy != "" {
-		os.Remove(pluginCopy)
+	if p := plugins[s]; p != nil {
+		if p.stamp == stamp {
+			return
+		}
+		if !unloadPlugin(s) {
+			return
+		}
 	}
 	b, err := os.ReadFile(src)
 	if err != nil {
@@ -59,53 +126,54 @@ func reloadPlugin() {
 		return
 	}
 	pluginN++
-	dst := filepath.Join(os.TempDir(), fmt.Sprintf("gotmod-fp-%d-%d.dll", os.Getpid(), pluginN))
+	dst := filepath.Join(os.TempDir(), fmt.Sprintf("%s-%d-%d.dll", strings.TrimSuffix(name, ".dll"), os.Getpid(), pluginN))
 	if err := os.WriteFile(dst, b, 0o644); err != nil {
 		logf("plugin: %v", err)
 		return
 	}
-	p, err := syscall.UTF16PtrFromString(dst)
+	path, err := syscall.UTF16PtrFromString(dst)
 	if err != nil {
 		logf("plugin: %v", err)
 		return
 	}
 	start := time.Now()
-	if e := C.plugin_load((*C.wchar_t)(unsafe.Pointer(p))); e != nil {
-		logf("plugin: load %s: %s failed", dst, C.GoString(e))
+	if e := C.plugin_load(C.int(s), (*C.wchar_t)(unsafe.Pointer(path))); e != nil {
+		logf("plugin: load %s: %s failed", name, C.GoString(e))
 		os.Remove(dst)
 		return
 	}
-	pluginStamp, pluginCopy = stamp, dst
-	logf("plugin: loaded %s (%d bytes) in %v", pluginName, len(b), time.Since(start))
-	syncPluginHooks()
+	plugins[s] = &plugin{name: name, stamp: stamp, copy: dst}
+	logf("plugin: loaded %s (%d bytes) in %v", name, len(b), time.Since(start))
+	syncPluginHooks(s)
 }
 
 const (
-	hookDetour = 1 // FP_HOOK_DETOUR in native/fp_hook.h
-	hookCall   = 2 // FP_HOOK_CALL
+	hookDetour = 1 // GM_HOOK_DETOUR in native/plugin.h
+	hookCall   = 2 // GM_HOOK_CALL
 	genSlots   = 8 // NGEN in plugin_windows.c
 )
 
 // genHook is a plugin hook installed in a generic slot.
 type genHook struct {
-	kind int
-	rva  uint64
-	orig []byte
-	d    *detour // hookDetour only
+	plugin int
+	kind   int
+	rva    uint64
+	orig   []byte
+	d      *detour // hookDetour only
 }
 
 var genInstalled [genSlots]*genHook
 
-// syncPluginHooks installs the hooks the loaded plugin lists and removes
-// those it no longer lists.
-func syncPluginHooks() {
+// syncPluginHooks installs the hooks plugin s lists and removes those it no
+// longer lists (all of them when it is unloaded).
+func syncPluginHooks(s int) {
 	var want []genHook
 	names := map[uint64]string{}
 	base := uint64(exeBase())
-	for i := 0; ; i++ {
+	for i := 0; plugins[s] != nil; i++ {
 		var kind, n C.int
 		var pat, name *C.char
-		if C.plugin_hook(C.int(i), &kind, &pat, &n, &name) == 0 {
+		if C.plugin_hook(C.int(s), C.int(i), &kind, &pat, &n, &name) == 0 {
 			break
 		}
 		h, err := pluginHookSite(int(kind), C.GoString(pat), int(n))
@@ -113,12 +181,13 @@ func syncPluginHooks() {
 			logf("plugin: hook %s: %v", C.GoString(name), err)
 			h = genHook{kind: -1} // keeps the plugin's indexes
 		}
+		h.plugin = s
 		want = append(want, h)
 		names[h.rva] = C.GoString(name)
 	}
 	// remove hooks the plugin dropped or changed
 	for k, h := range genInstalled {
-		if h == nil {
+		if h == nil || h.plugin != s {
 			continue
 		}
 		keep := false
@@ -148,14 +217,20 @@ func syncPluginHooks() {
 				k = j
 			}
 		}
-		if k >= 0 { // already installed: the plugin's index may have moved
+		if k >= 0 {
+			h := genInstalled[k]
+			if h.plugin != s {
+				logf("plugin: %s at exe+%x is already hooked by %s", names[w.rva], w.rva, plugins[h.plugin].name)
+				continue
+			}
+			// already installed: the plugin's index may have moved
 			var orig unsafe.Pointer
-			if h := genInstalled[k]; h.kind == hookDetour {
+			if h.kind == hookDetour {
 				orig = h.d.tramp
 			} else {
 				orig = unsafe.Pointer(uintptr(callTarget(base+w.rva, w.orig)))
 			}
-			C.gen_set(C.int(k), orig, C.int(i))
+			C.gen_set(C.int(k), orig, C.int(s), C.int(i))
 			continue
 		}
 		for j, h := range genInstalled {
@@ -228,14 +303,14 @@ func installGenHook(k, index int, h *genHook) error {
 		}
 		repl := []byte{0xe8, 0, 0, 0, 0}
 		binary.LittleEndian.PutUint32(repl[1:], uint32(int32(rel)))
-		C.gen_set(C.int(k), unsafe.Pointer(uintptr(callTarget(addr, h.orig))), C.int(index))
+		C.gen_set(C.int(k), unsafe.Pointer(uintptr(callTarget(addr, h.orig))), C.int(h.plugin), C.int(index))
 		return applyPatch(addr, h.orig, repl)
 	case hookDetour:
 		h.d = &detour{name: fmt.Sprintf("exe+%x", h.rva), n: len(h.orig), addr: addr, orig: h.orig}
 		if err := h.d.prepare(); err != nil {
 			return err
 		}
-		C.gen_set(C.int(k), h.d.tramp, C.int(index))
+		C.gen_set(C.int(k), h.d.tramp, C.int(h.plugin), C.int(index))
 		return h.d.install(entry)
 	}
 	return fmt.Errorf("unknown hook kind %d", h.kind)

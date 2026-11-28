@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "fp_hook.h"
+#include "plugin.h"
 
 // plog appends a line to gotmod-hook.log next to the game exe.
 static void plog(const char *format, ...) {
@@ -696,7 +696,7 @@ void fp_set_near(char *cam, float clip) {
 // The game's pose function (exe+b2e750, ctx in rcx) writes a character's
 // world-space bones to [ctx+0x98], [ctx+0xf8] of them; its call of
 // exe+edf5b0 computes the model-space pose they are derived from (see
-// fp_hook). It is detoured here to finish hiding the player's head.
+// gm_hook). It is detoured here to finish hiding the player's head.
 typedef unsigned long long (*pose_fn)(char *ctx, void *a, void *b, void *c);
 static pose_fn pose_orig;
 
@@ -782,25 +782,25 @@ void fp_view_config(float fov_deg, float clip, float aim_deg) {
 	near_cm = clip;
 }
 
-// Hooks installed by the host (fp_hook.h).
-static const struct fp_hook hooks[] = {
+// Hooks installed by the host (plugin.h).
+static const struct gm_hook hooks[] = {
 	// the pose function's call (exe+b2e877 in 1053.8.1212.1408) to
 	// exe+edf5b0(out, src, count), which computes
 	// the model-space pose: hiding there, before the game derives world
 	// bones and skinning data from it, hides the head everywhere
-	{FP_HOOK_CALL, "e8 ?? ?? ?? ?? 48 8b 8b 80 00 00 00 48 8b bc 24 a8 00 00 00", 5, "model pose"},
+	{GM_HOOK_CALL, "e8 ?? ?? ?? ?? 48 8b 8b 80 00 00 00 48 8b bc 24 a8 00 00 00", 5, "model pose"},
 	// a character receives a hit: (entity, hit info), exe+694440 in 1053.8.1212.1408
-	{FP_HOOK_DETOUR, "40 55 53 56 57 41 55 41 56 48 8d 6c 24 a8 48 81 ec 58 01 00 00", 14, "hit"},
+	{GM_HOOK_DETOUR, "40 55 53 56 57 41 55 41 56 48 8d 6c 24 a8 48 81 ec 58 01 00 00", 14, "hit"},
 };
 
-int fp_sig_hooks(const struct fp_hook **out) {
+int gm_hooks(const struct gm_hook **out) {
 	*out = hooks;
 	return sizeof hooks / sizeof hooks[0];
 }
 
 typedef unsigned long long (*fn4)(unsigned long long, unsigned long long, unsigned long long, unsigned long long);
 
-unsigned long long fp_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,
+unsigned long long gm_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,
 			   void *orig) {
 	if (i == 1) {
 		float old = *(float *)(a + 0x1974);

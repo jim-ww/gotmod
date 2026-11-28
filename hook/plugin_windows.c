@@ -1,14 +1,16 @@
-// Host side of the first-person plugin (gotmod-fp.dll, native/fpcam.c).
+// Host side of the plugins (gotmod-*.dll, native/plugin.h). Plugin slot 0
+// is the first-person plugin (gotmod-fp.dll, native/fpcam.c), which has its
+// own detours and settings besides the generic hooks.
 //
 // The detours always point at the entries here, which forward to the
 // plugin when one is loaded and behave like the original game functions
-// otherwise. Every game thread inside the plugin is counted, so a reload
-// can wait until none is left before unloading it. Settings are kept here
-// and replayed into each newly loaded plugin.
+// otherwise. Every game thread inside a plugin is counted, so a reload
+// can wait until none is left before unloading it. First-person settings
+// are kept here and replayed into each newly loaded plugin.
 #include <windows.h>
 #include <string.h>
 
-#include "native/fp_hook.h"
+#include "native/plugin.h"
 
 typedef void (*set_transform_fn)(char *ent, const float *m, char *rdi, DWORD64 ret);
 typedef void (*set_rot_fn)(char *ent, const float *q, void *r8);
@@ -35,14 +37,24 @@ struct plugin {
 	void (*enable)(int);
 	void (*body_enable)(int);
 	unsigned long long (*driver)(void);
-	// optional: hooks the plugin wants (see native/fp_hook.h)
-	int (*hooks)(const struct fp_hook **);
-	unsigned long long (*hook)(int, unsigned long long, unsigned long long, unsigned long long, unsigned long long, void *);
 };
 
 static struct plugin loaded;
 static struct plugin *volatile cur; // NULL while unloaded or reloading
-static volatile LONG inflight;      // game threads inside the plugin
+
+// Generic plugin exports (native/plugin.h), for every plugin slot.
+#define NPLUG 8
+typedef unsigned long long (*hook_fn)(int, unsigned long long, unsigned long long, unsigned long long, unsigned long long,
+				      void *);
+struct gplugin {
+	HMODULE mod;
+	int (*hooks)(const struct gm_hook **);
+	hook_fn hook;
+	void (*unload)(void);
+};
+static struct gplugin gplugs[NPLUG];
+static struct gplugin *volatile glive[NPLUG]; // NULL while unloaded or reloading
+static volatile LONG inflight[NPLUG];        // game threads inside each plugin
 
 // Settings, replayed on load.
 static struct {
@@ -65,12 +77,13 @@ static struct {
 	int enabled, body_enabled;
 } st;
 
+// enter and leave bracket calls into the first-person plugin.
 static struct plugin *enter(void) {
-	InterlockedIncrement(&inflight);
+	InterlockedIncrement(&inflight[0]);
 	return cur;
 }
 
-static void leave(void) { InterlockedDecrement(&inflight); }
+static void leave(void) { InterlockedDecrement(&inflight[0]); }
 
 // Hook entries.
 
@@ -130,20 +143,22 @@ static unsigned long long host_pose(char *ctx, void *a, void *b, void *c) {
 	return r;
 }
 
-// Generic hook slots for plugin hooks: slot k forwards to the plugin's
-// fp_hook(gen_index[k], ...) or calls gen_orig[k].
+// Generic hook slots for plugin hooks: slot k forwards to plugin
+// gen_plugin[k]'s gm_hook(gen_index[k], ...) or calls gen_orig[k].
 typedef unsigned long long (*gen_fn)(unsigned long long, unsigned long long, unsigned long long, unsigned long long);
 #define NGEN 8
 static void *gen_orig[NGEN];
-static int gen_index[NGEN];
+static int gen_plugin[NGEN], gen_index[NGEN];
 
 #define GEN(k)                                                                                                   \
 	static unsigned long long host_gen##k(unsigned long long a, unsigned long long b, unsigned long long c,   \
 					      unsigned long long d) {                                            \
-		struct plugin *p = enter();                                                                      \
+		int s = gen_plugin[k];                                                                           \
+		InterlockedIncrement(&inflight[s]);                                                              \
+		struct gplugin *p = glive[s];                                                                    \
 		unsigned long long r =                                                                           \
 		    p && p->hook ? p->hook(gen_index[k], a, b, c, d, gen_orig[k]) : ((gen_fn)gen_orig[k])(a, b, c, d); \
-		leave();                                                                                         \
+		InterlockedDecrement(&inflight[s]);                                                              \
 		return r;                                                                                        \
 	}
 GEN(0)
@@ -159,20 +174,21 @@ static void *const gen_entries[NGEN] = {host_gen0, host_gen1, host_gen2, host_ge
 
 void *gen_entry(int k) { return k >= 0 && k < NGEN ? gen_entries[k] : NULL; }
 
-// gen_set sets slot k's original and the plugin's index for it; called
-// before the slot's patch is written.
-void gen_set(int k, void *orig, int index) {
+// gen_set sets slot k's original, its plugin and the plugin's index for it;
+// called before the slot's patch is written.
+void gen_set(int k, void *orig, int plugin, int index) {
 	gen_orig[k] = orig;
+	gen_plugin[k] = plugin;
 	gen_index[k] = index;
 	MemoryBarrier();
 }
 
-// plugin_hook returns hook i of the loaded plugin, or 0 past the end.
-int plugin_hook(int i, int *kind, const char **pattern, int *len, const char **name) {
-	const struct fp_hook *hs;
-	if (!cur || !cur->hooks)
+// plugin_hook returns hook i of plugin s, or 0 past the end.
+int plugin_hook(int s, int i, int *kind, const char **pattern, int *len, const char **name) {
+	const struct gm_hook *hs;
+	if (s < 0 || s >= NPLUG || !gplugs[s].hooks)
 		return 0;
-	int n = cur->hooks(&hs);
+	int n = gplugs[s].hooks(&hs);
 	if (i < 0 || i >= n)
 		return 0;
 	*kind = hs[i].kind;
@@ -351,20 +367,26 @@ void *make_tramp(unsigned long long target, const unsigned char *prologue, int n
 	return tr;
 }
 
-// plugin_unload detaches the plugin and waits up to 2 s for game threads
+// plugin_unload detaches plugin s and waits up to 2 s for game threads
 // to leave it. Returns 0 on success, -1 if threads stayed inside (the
 // plugin is then kept loaded but detached).
-int plugin_unload(void) {
-	if (!cur && !loaded.mod)
+int plugin_unload(int s) {
+	if (s < 0 || s >= NPLUG || !gplugs[s].mod)
 		return 0;
-	cur = NULL;
+	glive[s] = NULL;
+	if (s == 0)
+		cur = NULL;
 	MemoryBarrier();
-	for (int i = 0; i < 2000 && inflight > 0; i++)
+	for (int i = 0; i < 2000 && inflight[s] > 0; i++)
 		Sleep(1);
-	if (inflight > 0)
+	if (inflight[s] > 0)
 		return -1;
-	FreeLibrary(loaded.mod);
-	memset(&loaded, 0, sizeof loaded);
+	if (gplugs[s].unload)
+		gplugs[s].unload();
+	FreeLibrary(gplugs[s].mod);
+	memset(&gplugs[s], 0, sizeof gplugs[s]);
+	if (s == 0)
+		memset(&loaded, 0, sizeof loaded);
 	return 0;
 }
 
@@ -374,38 +396,47 @@ int plugin_unload(void) {
 		return name;                                               \
 	}
 
-// plugin_load loads a plugin copy and attaches it. Returns NULL or the
-// name of what failed.
-const char *plugin_load(const wchar_t *path) {
+// plugin_load loads a plugin copy into slot s and attaches it; slot 0 must
+// be the first-person plugin. Returns NULL or the name of what failed.
+const char *plugin_load(int s, const wchar_t *path) {
+	if (s < 0 || s >= NPLUG || gplugs[s].mod)
+		return "slot";
 	HMODULE m = LoadLibraryW(path);
 	if (!m)
 		return "LoadLibrary";
-	struct plugin p = {m};
-	SYM(set_transform, "fp_set_transform")
-	SYM(set_rotation, "fp_set_rotation")
-	SYM(set_fov, "fp_set_fov")
-	SYM(set_near, "fp_set_near")
-	SYM(pose, "fp_pose")
-	SYM(init, "fp_init")
-	SYM(set_trampolines, "fp_set_trampolines")
-	SYM(set_pose_trampoline, "fp_set_pose_trampoline")
-	SYM(config, "fp_config")
-	SYM(view_config, "fp_view_config")
-	SYM(pitch_config, "fp_pitch_config")
-	SYM(chest_config, "fp_chest_config")
-	SYM(eye_config, "fp_eye_config")
-	SYM(hide_config, "fp_hide_config")
-	SYM(body_config, "fp_body_config")
-	SYM(enable, "fp_enable")
-	SYM(body_enable, "fp_body_enable")
-	SYM(driver, "fp_driver")
-	*(FARPROC *)&p.hooks = GetProcAddress(m, "fp_sig_hooks");
-	*(FARPROC *)&p.hook = GetProcAddress(m, "fp_hook");
-	if (!p.hooks || !p.hook)
-		p.hooks = NULL, p.hook = NULL;
-	loaded = p;
-	replay(&loaded);
+	struct gplugin g = {m};
+	*(FARPROC *)&g.hooks = GetProcAddress(m, "gm_hooks");
+	*(FARPROC *)&g.hook = GetProcAddress(m, "gm_hook");
+	*(FARPROC *)&g.unload = GetProcAddress(m, "gm_unload");
+	if (!g.hooks || !g.hook)
+		g.hooks = NULL, g.hook = NULL;
+	if (s == 0) {
+		struct plugin p = {m};
+		SYM(set_transform, "fp_set_transform")
+		SYM(set_rotation, "fp_set_rotation")
+		SYM(set_fov, "fp_set_fov")
+		SYM(set_near, "fp_set_near")
+		SYM(pose, "fp_pose")
+		SYM(init, "fp_init")
+		SYM(set_trampolines, "fp_set_trampolines")
+		SYM(set_pose_trampoline, "fp_set_pose_trampoline")
+		SYM(config, "fp_config")
+		SYM(view_config, "fp_view_config")
+		SYM(pitch_config, "fp_pitch_config")
+		SYM(chest_config, "fp_chest_config")
+		SYM(eye_config, "fp_eye_config")
+		SYM(hide_config, "fp_hide_config")
+		SYM(body_config, "fp_body_config")
+		SYM(enable, "fp_enable")
+		SYM(body_enable, "fp_body_enable")
+		SYM(driver, "fp_driver")
+		loaded = p;
+		replay(&loaded);
+	}
+	gplugs[s] = g;
 	MemoryBarrier();
-	cur = &loaded;
+	glive[s] = &gplugs[s];
+	if (s == 0)
+		cur = &loaded;
 	return NULL;
 }

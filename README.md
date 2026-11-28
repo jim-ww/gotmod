@@ -7,7 +7,7 @@ Modding tools for **Ghost of Tsushima DIRECTOR'S CUT** (PC, Steam build): an in-
 | Path | What |
 |---|---|
 | `hook/` | `version.dll` proxy (Go c-shared + C). Loads into the game, finds the code it patches by byte pattern, and patches it with all other game threads suspended. Runs the `gotmod-*.go` scripts at game start and on F10. |
-| `hook/native/` | First-person plugin `gotmod-fp.dll` (plain C): camera, body follow, head hiding. The hook owns the detours and forwards them here; on F10 it reloads the plugin if the file changed. Extra hooks are listed in `fp_hooks` (`fp_hook.h`). |
+| `hook/native/` | Plugins (plain C), loaded from every `gotmod-*.dll` and reloaded on F10 when the file changed; API in `plugin.h`. First person is `gotmod-fp.dll` (`fpcam.c`): camera, body follow, head hiding. The hook owns the detours and forwards them to the plugins. |
 | `mods/first-person/` | The first-person script (`gotmod-probe.go`) and settings (`gotmod-fp.ini`). |
 | `mods/skip-intro/` | A file mod: replaces the splash video. |
 | `sig/` | Byte patterns for the game addresses the hook uses (`sig.Game`), so it is not tied to one game build. |

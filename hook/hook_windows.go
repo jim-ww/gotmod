@@ -43,7 +43,7 @@ func init() {
 	go func() {
 		logf("loaded into %s, proxy_ok=%v, base=%x", exe, C.proxy_ok() != 0, exeBase())
 		resolveAddrs()
-		reloadPlugin()
+		reloadPlugins()
 		go pollScriptKeys()
 		runScripts()
 		if devMode() {
@@ -57,12 +57,12 @@ func init() {
 // gotmod-probe.txt) when the game runs with GOTMOD_DEV=1.
 func devMode() bool { return os.Getenv("GOTMOD_DEV") == "1" }
 
-// reloadKeys reloads the plugin and the scripts on F10.
+// reloadKeys reloads the plugins and the scripts on F10.
 func reloadKeys() {
 	keys := make(chan int, 4)
 	go pollKeys(keys, vkF10)
 	for range keys {
-		reloadPlugin()
+		reloadPlugins()
 		if !runScripts() && devMode() {
 			runProbe()
 		}
