@@ -626,6 +626,10 @@ static int is_fp_camera(char *cam) { return fp_enabled && gameplay_cam && cam ==
 #define FOV_BINS 600  // up to 150 degrees vertical
 static float fov_hist[FOV_BINS];
 static float fov_ref; // learned normal vertical FOV, degrees; 0 = not yet
+static float aim_h;   // horizontal degrees at the strongest zoom, 0 = the game's
+// strongest zoom (tan ratio to fov_ref): a fully drawn long bow, or a
+// stronger zoom once seen
+static float zoom_min = 0.28f;
 
 static float learn_fov_ref(float vdeg) {
 	int b = (int)(vdeg / FOV_BIN);
@@ -648,13 +652,33 @@ static float learn_fov_ref(float vdeg) {
 	return fov_ref = ref;
 }
 
+// fov_tan returns tan(horizontal FOV / 2) for the camera: widening by the
+// game is a ratio on top of fov_h; zooming in blends from fov_h to aim_h
+// (or the game's own value) by how far it is towards zoom_min.
+static float fov_tan(float vfov, float aspect, float ref) {
+	float t = tanf(fov_h * 3.14159265f / 360);
+	if (ref <= 0)
+		return t;
+	float k = tanf(vfov / 2) / tanf(ref * 3.14159265f / 360);
+	if (k >= 1)
+		return t * k;
+	if (k < zoom_min * 0.98f) {
+		zoom_min = k;
+		plog("fov: strongest zoom %.3f", k);
+	}
+	float full = aim_h > 0 ? tanf(aim_h * 3.14159265f / 360) : tanf(ref * 3.14159265f / 360) * aspect * zoom_min;
+	float z = logf(k) / logf(zoom_min);
+	if (z > 1)
+		z = 1;
+	return expf(logf(t) + (logf(full) - logf(t)) * z);
+}
+
 void fp_set_fov(char *cam, float vfov) {
 	if (fov_h > 0 && is_fp_camera(cam)) {
 		float aspect = *(float *)(cam + 0x67c);
 		float ref = learn_fov_ref(vfov * 180 / 3.14159265f);
 		if (aspect > 0.1f) {
-			float k = ref > 0 ? tanf(vfov / 2) / tanf(ref * 3.14159265f / 360) : 1;
-			float t = tanf(fov_h * 3.14159265f / 360) * k;
+			float t = fov_tan(vfov, aspect, ref);
 			if (t > 11.43f) // 170 degrees horizontal
 				t = 11.43f;
 			vfov = 2 * atanf(t / aspect);
@@ -752,8 +776,9 @@ void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near) {
 		set_near_orig = (set_float_fn)set_near;
 }
 
-void fp_view_config(float fov_deg, float clip) {
+void fp_view_config(float fov_deg, float clip, float aim_deg) {
 	fov_h = fov_deg;
+	aim_h = aim_deg;
 	near_cm = clip;
 }
 

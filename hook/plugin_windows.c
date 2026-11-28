@@ -26,7 +26,7 @@ struct plugin {
 	void (*set_trampolines)(void *, void *, void *);
 	void (*set_pose_trampoline)(void *);
 	void (*config)(int, int, float, float);
-	void (*view_config)(float, float);
+	void (*view_config)(float, float, float);
 	void (*pitch_config)(float, float, int, float);
 	void (*chest_config)(int, int, float, float);
 	void (*eye_config)(float, float, float, float);
@@ -52,7 +52,7 @@ static struct {
 	int have_config, boff, idx;
 	float fwd, up;
 	int have_view;
-	float fov, clip;
+	float fov, clip, aim;
 	int have_pitch, angle_off;
 	float down, up_deg, sign;
 	int have_chest, chest_idx, chest_axis;
@@ -215,7 +215,7 @@ static void replay(struct plugin *p) {
 	if (st.have_config)
 		p->config(st.boff, st.idx, st.fwd, st.up);
 	if (st.have_view)
-		p->view_config(st.fov, st.clip);
+		p->view_config(st.fov, st.clip, st.aim);
 	if (st.have_pitch)
 		p->pitch_config(st.down, st.up_deg, st.angle_off, st.sign);
 	if (st.have_chest)
@@ -266,12 +266,13 @@ void fp_config(int boff, int idx, float fwd, float up) {
 		cur->config(boff, idx, fwd, up);
 }
 
-void fp_view_config(float fov, float clip) {
+void fp_view_config(float fov, float clip, float aim) {
 	st.have_view = 1;
 	st.fov = fov;
 	st.clip = clip;
+	st.aim = aim;
 	if (cur)
-		cur->view_config(fov, clip);
+		cur->view_config(fov, clip, aim);
 }
 
 void fp_pitch_config(float down, float up, int angle_off, float sign) {

@@ -277,7 +277,7 @@ func save() {
 
 func apply() {
 	gotmod.FirstPersonConfig(0x278, int(cfg["head_bone"]), float32(cfg["forward"]), float32(cfg["up"]))
-	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]))
+	gotmod.FirstPersonView(float32(cfg["fov"]), float32(cfg["near"]), float32(cfg["aim_fov"]))
 	gotmod.FirstPersonPitch(float32(cfg["pitch_down"]), float32(cfg["pitch_up"]), int(cfg["pitch_angle_off"]), float32(cfg["pitch_angle_sign"]))
 	gotmod.FirstPersonEye(float32(cfg["eye_x"]), float32(cfg["eye_y"]), float32(cfg["eye_z"]), float32(cfg["eye_blend"]))
 	if cfg["hide_head"] != 0 {

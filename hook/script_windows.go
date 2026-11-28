@@ -110,7 +110,7 @@ var scriptExports = interp.Exports{
 		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
 		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg, turnDegPerSec): body yaw follows camera.
 		"FirstPersonBody": reflect.ValueOf(firstPersonBody),
-		// FirstPersonView(fovHorizontalDeg, nearClipCm), 0 = game value.
+		// FirstPersonView(fovHorizontalDeg, nearClipCm, aimFovDeg), 0 = game value.
 		"FirstPersonView": reflect.ValueOf(firstPersonView),
 		// FirstPersonPitch(downDeg, upDeg, driverAngleOff, sign); FirstPersonDriver() = camera driver.
 		"FirstPersonPitch":  reflect.ValueOf(firstPersonPitch),

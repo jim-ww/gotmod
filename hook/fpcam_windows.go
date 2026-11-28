@@ -14,7 +14,7 @@ void *fp_pose_entry(void);
 void *fp_entry(void);
 void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 void fp_set_trampolines(void *set_rot, void *set_fov, void *set_near);
-void fp_view_config(float fov_deg, float clip);
+void fp_view_config(float fov_deg, float clip, float aim_deg);
 void *fp_fov_entry(void);
 void *fp_near_entry(void);
 void fp_body_enable(int on);
@@ -193,8 +193,11 @@ func firstPersonChest(boneIdx, axisRow int, downSideDeg, sideRefDeg float32) {
 func firstPersonDriver() uint64 { return uint64(C.fp_driver()) }
 
 // firstPersonView sets horizontal FOV (degrees) and near clip (cm) used in
-// first person; 0 keeps the game's value.
-func firstPersonView(fovDeg, nearCm float32) { C.fp_view_config(C.float(fovDeg), C.float(nearCm)) }
+// first person, 0 keeps the game's value, and the horizontal FOV at the
+// game's strongest aiming zoom (0 = the game's own).
+func firstPersonView(fovDeg, nearCm, aimDeg float32) {
+	C.fp_view_config(C.float(fovDeg), C.float(nearCm), C.float(aimDeg))
+}
 
 // firstPersonEye places the camera at (x, y, z) cm in the head bone's
 // frame, blended with the view-direction offset (blend 0..1, 0 = off).
