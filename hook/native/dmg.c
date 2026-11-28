@@ -85,7 +85,8 @@ static struct {
 	float rise;     // pixels at 1080p over the duration
 	float height;   // cm above the character's feet
 	int show_taken; // also show damage the player takes
-} cfg = {1, 34, 1.2f, 0.4f, 60, 190, 0};
+	float max_dist; // m from the player, 0 = any
+} cfg = {1, 34, 1.2f, 0.4f, 60, 190, 0, 25};
 
 static void load_ini(void) {
 	static DWORD last_check;
@@ -131,10 +132,12 @@ static void load_ini(void) {
 			cfg.height = v;
 		else if (!strcmp(key, "show_taken"))
 			cfg.show_taken = v != 0;
+		else if (!strcmp(key, "max_distance"))
+			cfg.max_dist = v;
 	}
 	fclose(f);
-	plog("settings: enabled %d size %.0f duration %.1f merge %.2f rise %.0f height %.0f show_taken %d", cfg.enabled,
-	     cfg.size, cfg.duration, cfg.merge, cfg.rise, cfg.height, cfg.show_taken);
+	plog("settings: enabled %d size %.0f duration %.1f merge %.2f rise %.0f height %.0f show_taken %d max_distance %.0f",
+	     cfg.enabled, cfg.size, cfg.duration, cfg.merge, cfg.rise, cfg.height, cfg.show_taken, cfg.max_dist);
 }
 
 // Game addresses.
@@ -170,9 +173,16 @@ static struct num nums[NNUM];
 static SRWLOCK nums_lock = SRWLOCK_INIT;
 
 static void add_hit(DWORD64 ent, float amount, int kill, int taken) {
-	float p[3];
+	float p[3], me[3];
 	if (!safe_read(ent + POS_OFF, p, sizeof p))
 		return;
+	if (cfg.max_dist > 0 && !taken) {
+		if (!safe_read(player() + POS_OFF, me, sizeof me))
+			return;
+		float dx = p[0] - me[0], dy = p[1] - me[1], dz = p[2] - me[2], r = cfg.max_dist * 100;
+		if (dx * dx + dy * dy + dz * dz > r * r)
+			return;
+	}
 	double t = now_s();
 	AcquireSRWLockExclusive(&nums_lock);
 	struct num *n = NULL, *oldest = &nums[0];
