@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 	"time"
+	"unicode"
 )
 
 // Probe scripts let us inspect a running game without rebuilding: with
@@ -27,6 +27,10 @@ import (
 //	snap <expr> <size> <depth> snapshot a pointer tree
 //	diff [all]                 compare with the last snap (fade-like changes)
 //	locate <x,y,z|expr> <dz> <radius>  find vectors near a point inside the last snap, with paths
+//	cand start <expr> <size> <depth>  value scan: every number in a pointer tree
+//	cand dec|inc|same|changed  keep candidates whose value did that since the last step
+//	cand list [n]              log candidates
+//	cand watch <ms>            log instructions writing the first 4 candidates
 //	wait <ms>
 //
 // expr: exe+<hex rva> | @name (a sig.Game address) | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
@@ -167,7 +171,7 @@ func probeLine(line string) error {
 		if err1 != nil || err2 != nil {
 			return fmt.Errorf("bad size or depth")
 		}
-		lastSnap = snapTree(root, int(size), depth)
+		lastSnap = snapTree(root, int(size), depth, 4000)
 		logf("  snapshot of %d blocks", len(lastSnap))
 	case "locate":
 		if len(fs) != 4 {
@@ -195,6 +199,8 @@ func probeLine(line string) error {
 		for _, c := range cs[:min(len(cs), 300)] {
 			logf("    %x %s %.4f -> %.4f", c.addr, c.path, c.old, c.new)
 		}
+	case "cand":
+		return candCmd(fs[1:])
 	case "wait":
 		ms, err := strconv.Atoi(fs[1])
 		if err != nil {

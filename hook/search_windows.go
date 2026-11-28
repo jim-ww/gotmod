@@ -98,8 +98,8 @@ func inRegions(regs []region, v uint64) bool {
 }
 
 // snapTree reads root and, breadth first, every block that 8-byte aligned
-// heap pointers in it lead to, up to depth levels.
-func snapTree(root uint64, size, depth int) []snapBlock {
+// heap pointers in it lead to, up to depth levels and maxBlocks blocks.
+func snapTree(root uint64, size, depth, maxBlocks int) []snapBlock {
 	regs := writableRegions()
 	sort.Slice(regs, func(i, j int) bool { return regs[i].base < regs[j].base })
 	seen := map[uint64]bool{root: true}
@@ -110,7 +110,7 @@ func snapTree(root uint64, size, depth int) []snapBlock {
 	}
 	queue := []item{{root, "root", 0}}
 	var out []snapBlock
-	for len(queue) > 0 && len(out) < 4000 {
+	for len(queue) > 0 && len(out) < maxBlocks {
 		it := queue[0]
 		queue = queue[1:]
 		b := make([]byte, size)
