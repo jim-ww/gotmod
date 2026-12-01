@@ -49,6 +49,10 @@ static int bones_off = 0x278; // character -> world bone matrices
 static int bone_idx = 18;     // head joint
 static float fwd_off = 10;    // cm along camera forward
 static float up_off = 4;      // cm world up
+// extra eye offset while aiming (cm in the camera frame), so the bow and
+// arm of the game's aim pose do not cover the crosshair; blended in by aim
+static float aim_right = 25, aim_up, aim_fwd;
+static volatile float aim; // 0 = not aiming, 1 = aiming (from the FOV zoom)
 
 // Shared with the body hook, refreshed once per frame by the camera path.
 static char *volatile player;    // followed character
@@ -394,6 +398,12 @@ static void load_ini(void) {
 			yaw_angle_off = (int)v;
 		else if (!strcmp(key, "yaw_angle_sign"))
 			yaw_angle_sign = (float)v;
+		else if (!strcmp(key, "aim_right"))
+			aim_right = (float)v;
+		else if (!strcmp(key, "aim_up"))
+			aim_up = (float)v;
+		else if (!strcmp(key, "aim_forward"))
+			aim_fwd = (float)v;
 		else if (!strcmp(key, "hide_extra_bones")) {
 			int n = 0;
 			for (char *p = strtok(val, ", \t\r"); p && n < 32; p = strtok(NULL, ", \t\r"))
@@ -402,8 +412,9 @@ static void load_ini(void) {
 		}
 	}
 	fclose(f);
-	plog("settings: sink_bone %d neck_bone %d hide_radius %.0f hide_below %.0f yaw_max %.0f yaw_angle_off %d sign %.0f, %d extra bones",
-	     sink_bone, neck_bone, hide_radius, hide_below, yaw_max * 57.29578f, yaw_angle_off, yaw_angle_sign, hide_extra_n);
+	plog("settings: sink_bone %d neck_bone %d hide_radius %.0f hide_below %.0f yaw_max %.0f yaw_angle_off %d sign %.0f, %d extra bones, aim offset %.0f %.0f %.0f",
+	     sink_bone, neck_bone, hide_radius, hide_below, yaw_max * 57.29578f, yaw_angle_off, yaw_angle_sign, hide_extra_n,
+	     aim_right, aim_up, aim_fwd);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -493,6 +504,9 @@ void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
 						float eye = h[j] + e[j] * eye_local[0] + e[3 + j] * eye_local[1] + e[6 + j] * eye_local[2];
 						pos[j] += (eye - pos[j]) * eye_blend;
 					}
+				// t rows: forward, left, up
+				for (int j = 0; j < 3; j++)
+					pos[j] += aim * (t[j] * aim_fwd - t[4 + j] * aim_right + t[8 + j] * aim_up);
 				t[12] = pos[0];
 				t[13] = pos[1];
 				t[14] = pos[2];
@@ -674,10 +688,16 @@ static float fov_tan(float vfov, float aspect, float ref) {
 }
 
 void fp_set_fov(char *cam, float vfov) {
-	if (fov_h > 0 && is_fp_camera(cam)) {
+	if (is_fp_camera(cam)) {
 		float aspect = *(float *)(cam + 0x67c);
 		float ref = learn_fov_ref(vfov * 180 / 3.14159265f);
-		if (aspect > 0.1f) {
+		// aiming narrows the FOV to about 0.73 of normal (tan ratio),
+		// walking to about 0.95: count as aiming early in the zoom
+		if (ref > 0) {
+			float k = tanf(vfov / 2) / tanf(ref * 3.14159265f / 360);
+			aim = clampf((0.92f - k) / 0.06f, 0, 1);
+		}
+		if (fov_h > 0 && aspect > 0.1f) {
 			float t = fov_tan(vfov, aspect, ref);
 			if (t > 11.43f) // 170 degrees horizontal
 				t = 11.43f;
