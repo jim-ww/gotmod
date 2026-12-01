@@ -1,27 +1,21 @@
 package main
 
-/*
-#include <stdlib.h>
-void host_set_addr(const char *name, unsigned long long v);
-*/
-import "C"
-
 import (
 	"encoding/binary"
 	"fmt"
 	"sync"
-	"unsafe"
 
 	"gotmod/sig"
 )
 
-// Game addresses are found by byte pattern (package sig) in the running
-// exe, so the mod is not tied to one game build.
+// Game code is found by byte patterns (package sig) listed by the plugins,
+// so mods are not tied to one game build.
 
 var (
-	addrMu  sync.Mutex
-	addrRVA = map[string]uint64{} // resolved sig.Game entries
-	patRVA  = map[string]uint64{} // resolved plugin patterns
+	addrMu sync.Mutex
+	named  = map[string]uint64{}  // addresses plugins found, by entry name
+	sigRVA = map[sig.Sig]uint64{} // resolved patterns
+	code   sig.Code               // the exe's original .text, read once
 )
 
 // liveCode copies the exe's .text from memory, with our own patches
@@ -64,38 +58,21 @@ func liveCode() (sig.Code, error) {
 	return sig.Code{}, fmt.Errorf("no .text section")
 }
 
-// resolveAddrs finds every sig.Game address; missing ones are logged and
-// the features using them refuse to install.
-func resolveAddrs() {
-	code, err := liveCode()
-	if err != nil {
-		logf("addresses: %v", err)
-		return
-	}
-	got, err := code.ResolveAll(sig.Game)
+func setAddr(name string, a uint64) {
 	addrMu.Lock()
-	addrRVA = got
+	named[name] = a
 	addrMu.Unlock()
-	for name, rva := range got {
-		cs := C.CString(name)
-		C.host_set_addr(cs, C.ulonglong(uint64(exeBase())+rva))
-		C.free(unsafe.Pointer(cs))
-	}
-	if err != nil {
-		logf("addresses: %v", err)
-	}
-	logf("addresses: found %d of %d", len(got), len(sig.Game))
 }
 
-// addr returns the absolute address of a sig.Game entry.
+// addr returns the address a plugin found under name.
 func addr(name string) (uint64, error) {
 	addrMu.Lock()
-	rva, ok := addrRVA[name]
+	a, ok := named[name]
 	addrMu.Unlock()
 	if !ok {
-		return 0, fmt.Errorf("%s not found in this game build", name)
+		return 0, fmt.Errorf("no plugin found %s", name)
 	}
-	return uint64(exeBase()) + rva, nil
+	return a, nil
 }
 
 // scriptAddr is addr for scripts: 0 when not found.
@@ -104,24 +81,31 @@ func scriptAddr(name string) uint64 {
 	return a
 }
 
-// findPattern returns the RVA of the unique match of pat.
-func findPattern(pat string) (uint64, error) {
+// resolveSig returns the RVA s points to in the running exe.
+func resolveSig(s sig.Sig) (uint64, error) {
+	key := s
+	key.Name = ""
 	addrMu.Lock()
-	rva, ok := patRVA[pat]
+	rva, ok := sigRVA[key]
 	addrMu.Unlock()
 	if ok {
 		return rva, nil
 	}
-	code, err := liveCode()
-	if err != nil {
-		return 0, err
+	if code.Data == nil {
+		// .text only changes by our patches, which liveCode undoes in its
+		// copy, so one copy serves every later search
+		c, err := liveCode()
+		if err != nil {
+			return 0, err
+		}
+		code = c
 	}
-	rva, err = code.Resolve(sig.Sig{Name: "pattern", Pat: pat})
+	rva, err := code.Resolve(s)
 	if err != nil {
 		return 0, err
 	}
 	addrMu.Lock()
-	patRVA[pat] = rva
+	sigRVA[key] = rva
 	addrMu.Unlock()
 	return rva, nil
 }
@@ -139,18 +123,4 @@ func origBytes(a uint64, n int) ([]byte, error) {
 		return nil, fmt.Errorf("cannot read %x", a)
 	}
 	return b, nil
-}
-
-// fixedPrefix reports whether the first n bytes of the named sig's pattern
-// are all fixed, i.e. safe to copy into a trampoline as found.
-func fixedPrefix(name string, n int) bool {
-	s, ok := sig.Lookup(name)
-	if !ok {
-		return false
-	}
-	p, err := sig.Compile(s.Pat)
-	if err != nil || s.Rel || s.Off != 0 || p.Len() < n {
-		return false
-	}
-	return p.FixedPrefix(n)
 }

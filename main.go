@@ -10,27 +10,46 @@ import (
 	"gotmod/sig"
 )
 
-// sigCheck reports which of the hook's game addresses the exe has.
-func sigCheck(path string) error {
+// sigCheck reports which plugin patterns the exe has. The plugins are the
+// gotmod-*.dll files in the game directory, or in dir when given.
+func sigCheck(path, dir string) error {
 	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		if dir == "" {
+			dir = path
+		}
 		path = filepath.Join(path, "GhostOfTsushima.exe")
+	}
+	if dir == "" {
+		dir = filepath.Dir(path)
 	}
 	code, err := sig.FromFile(path)
 	if err != nil {
 		return err
 	}
-	bad := 0
-	for _, s := range sig.Game {
-		rva, err := code.Resolve(s)
+	dlls, _ := filepath.Glob(filepath.Join(dir, "gotmod-*.dll"))
+	if len(dlls) == 0 {
+		return fmt.Errorf("no gotmod-*.dll plugins in %s", dir)
+	}
+	bad, n := 0, 0
+	for _, dll := range dlls {
+		b, err := os.ReadFile(dll)
 		if err != nil {
-			fmt.Println(err)
-			bad++
-			continue
+			return err
 		}
-		fmt.Printf("%-14s exe+%x\n", s.Name, rva)
+		fmt.Println(filepath.Base(dll))
+		for _, p := range sig.PatternsIn(b) {
+			n++
+			rva, err := code.Resolve(sig.Sig{Name: "  " + p, Pat: p})
+			if err != nil {
+				fmt.Println(err)
+				bad++
+				continue
+			}
+			fmt.Printf("  exe+%-8x %s\n", rva, p)
+		}
 	}
 	if bad > 0 {
-		return fmt.Errorf("%d of %d addresses not found: regenerate them with cmd/sigmake", bad, len(sig.Game))
+		return fmt.Errorf("%d of %d patterns not found: regenerate them with cmd/sigmake", bad, n)
 	}
 	return nil
 }
@@ -47,7 +66,7 @@ func usage() {
   gotmod mod-apply <moddir> <gamedir>
   gotmod mod-remove <name> <gamedir>
   gotmod mod-list <gamedir>
-  gotmod sig-check <gamedir>|<exe>`)
+  gotmod sig-check <gamedir>|<exe> [plugindir]`)
 	os.Exit(2)
 }
 
@@ -104,7 +123,11 @@ func main() {
 	case "hook-uninstall":
 		err = hookUninstall(os.Args[2])
 	case "sig-check":
-		err = sigCheck(os.Args[2])
+		dir := ""
+		if len(os.Args) > 3 {
+			dir = os.Args[3]
+		}
+		err = sigCheck(os.Args[2], dir)
 	case "list":
 		err = list(os.Args[2])
 	case "extract":

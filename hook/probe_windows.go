@@ -33,7 +33,7 @@ import (
 //	cand watch <ms>            log instructions writing the first 4 candidates
 //	wait <ms>
 //
-// expr: exe+<hex rva> | @name (a sig.Game address) | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
+// expr: exe+<hex rva> | @name (an address a plugin found) | <hex addr> | [expr] (read pointer) | expr+<hex> | expr-<hex>
 
 const vkF10 = 0x79
 

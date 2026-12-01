@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -181,4 +182,16 @@ func FromFile(path string) (Code, error) {
 		d = d[:s.VirtualSize]
 	}
 	return Code{Data: d, RVA: uint64(s.VirtualAddress)}, nil
+}
+
+var patternRE = regexp.MustCompile(`(?:[0-9a-f?]{2} ){4,}[0-9a-f?]{2}\x00`)
+
+// PatternsIn returns the patterns stored as C strings in a binary, such as
+// the ones a plugin DLL lists for the host.
+func PatternsIn(b []byte) []string {
+	var out []string
+	for _, m := range patternRE.FindAll(b, -1) {
+		out = append(out, string(m[:len(m)-1]))
+	}
+	return out
 }

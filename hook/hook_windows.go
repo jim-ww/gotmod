@@ -42,7 +42,6 @@ func init() {
 	}
 	go func() {
 		logf("loaded into %s, proxy_ok=%v, base=%x", exe, C.proxy_ok() != 0, exeBase())
-		resolveAddrs()
 		reloadPlugins()
 		go installPresent()
 		go pollScriptKeys()

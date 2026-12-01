@@ -2,17 +2,18 @@ package main
 
 /*
 #include <wchar.h>
-int plugin_unload(int s);
-const char *plugin_load(int s, const wchar_t *path);
-int plugin_hook(int s, int i, int *kind, const char **pattern, int *len, const char **name);
-void *gen_entry(int k);
-void gen_set(int k, void *orig, int plugin, int index);
-void *alloc_near(unsigned long long addr);
+#include "native/plugin.h"
+int plugin_open(const wchar_t *path);
+int plugin_hooks(int c, struct gm_hook **out);
+void plugin_init(int c, int ok);
+int plugin_activate(int s, int c);
+void *cell_alloc(unsigned long long site);
+void cell_set(void *cell, void *target);
+void *make_tramp(unsigned long long target, const unsigned char *prologue, int n);
 */
 import "C"
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -28,21 +29,34 @@ import (
 
 // Plugins are the gotmod-*.dll files next to the exe (native/plugin.h).
 // Each is loaded from a copy, so the file in the game directory can be
-// replaced while the game runs. Slot 0 is the first-person plugin.
+// replaced while the game runs.
 const (
-	fpPluginName = "gotmod-fp.dll"
-	maxPlugins   = 8 // NPLUG in plugin_windows.c
+	maxPlugins = 16 // NPLUG in plugin_windows.c
+	hookDetour = 1  // GM_HOOK_DETOUR
+	hookCall   = 2  // GM_HOOK_CALL
+	hookAddr   = 3  // GM_ADDR
+	gmRequired = 1  // GM_REQUIRED
 )
 
 type plugin struct {
 	name  string
 	stamp string // size and mtime of the loaded file
-	copy  string
+}
+
+// site is a hooked place in the game's code.
+type site struct {
+	owner    string // plugin name
+	kind     int
+	addr     uint64
+	orig     []byte         // the replaced bytes
+	cell     unsafe.Pointer // the jump target cell
+	original unsafe.Pointer // trampoline (detour) or call target
 }
 
 var (
 	plugins [maxPlugins]*plugin // by slot
 	pluginN int
+	sites   = map[uint64]*site{}
 )
 
 // reloadPlugins loads new plugins, reloads changed ones and unloads those
@@ -56,10 +70,10 @@ func reloadPlugins() {
 	}
 	for s, p := range plugins {
 		if p != nil && !want[p.name] {
-			if unloadPlugin(s) {
-				syncPluginHooks(s)
-				logf("plugin: unloaded %s", p.name)
-			}
+			releaseSites(p.name, nil)
+			C.plugin_activate(C.int(s), -1)
+			plugins[s] = nil
+			logf("plugin: unloaded %s", p.name)
 		}
 	}
 	for _, f := range files {
@@ -69,42 +83,26 @@ func reloadPlugins() {
 			logf("plugin: no free slot for %s", name)
 			continue
 		}
-		reloadPlugin(s, f)
+		loadPlugin(s, f)
 	}
 }
 
 // slotOf returns the slot plugin name has or gets, -1 if none is free.
 func slotOf(name string) int {
-	if name == fpPluginName {
-		return 0
-	}
 	free := -1
-	for s := 1; s < maxPlugins; s++ {
-		if plugins[s] != nil && plugins[s].name == name {
+	for s, p := range plugins {
+		if p != nil && p.name == name {
 			return s
 		}
-		if plugins[s] == nil && free < 0 {
+		if p == nil && free < 0 {
 			free = s
 		}
 	}
 	return free
 }
 
-// unloadPlugin unloads slot s. Its hooks stay installed, calling the
-// original code, until syncPluginHooks(s).
-func unloadPlugin(s int) bool {
-	if C.plugin_unload(C.int(s)) != 0 {
-		logf("plugin: game threads stayed inside %s, keeping it", plugins[s].name)
-		return false
-	}
-	os.Remove(plugins[s].copy)
-	plugins[s] = nil
-	return true
-}
-
-// reloadPlugin loads the plugin file src into slot s, or reloads it when
-// the file changed.
-func reloadPlugin(s int, src string) {
+// loadPlugin loads src into slot s unless that file is already live.
+func loadPlugin(s int, src string) {
 	name := strings.ToLower(filepath.Base(src))
 	fi, err := os.Stat(src)
 	if err != nil {
@@ -112,13 +110,8 @@ func reloadPlugin(s int, src string) {
 		return
 	}
 	stamp := fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
-	if p := plugins[s]; p != nil {
-		if p.stamp == stamp {
-			return
-		}
-		if !unloadPlugin(s) {
-			return
-		}
+	if p := plugins[s]; p != nil && p.stamp == stamp {
+		return
 	}
 	b, err := os.ReadFile(src)
 	if err != nil {
@@ -137,181 +130,184 @@ func reloadPlugin(s int, src string) {
 		return
 	}
 	start := time.Now()
-	if e := C.plugin_load(C.int(s), (*C.wchar_t)(unsafe.Pointer(path))); e != nil {
-		logf("plugin: load %s: %s failed", name, C.GoString(e))
+	c := C.plugin_open((*C.wchar_t)(unsafe.Pointer(path)))
+	if c < 0 {
+		logf("plugin: load %s failed", name)
 		os.Remove(dst)
 		return
 	}
-	plugins[s] = &plugin{name: name, stamp: stamp, copy: dst}
-	logf("plugin: loaded %s (%d bytes) in %v", name, len(b), time.Since(start))
-	syncPluginHooks(s)
-}
-
-const (
-	hookDetour = 1 // GM_HOOK_DETOUR in native/plugin.h
-	hookCall   = 2 // GM_HOOK_CALL
-	genSlots   = 8 // NGEN in plugin_windows.c
-)
-
-// genHook is a plugin hook installed in a generic slot.
-type genHook struct {
-	plugin int
-	kind   int
-	rva    uint64
-	orig   []byte
-	d      *detour // hookDetour only
-}
-
-var genInstalled [genSlots]*genHook
-
-// syncPluginHooks installs the hooks plugin s lists and removes those it no
-// longer lists (all of them when it is unloaded).
-func syncPluginHooks(s int) {
-	var want []genHook
-	names := map[uint64]string{}
-	base := uint64(exeBase())
-	for i := 0; plugins[s] != nil; i++ {
-		var kind, n C.int
-		var pat, name *C.char
-		if C.plugin_hook(C.int(s), C.int(i), &kind, &pat, &n, &name) == 0 {
-			break
-		}
-		h, err := pluginHookSite(int(kind), C.GoString(pat), int(n))
-		if err != nil {
-			logf("plugin: hook %s: %v", C.GoString(name), err)
-			h = genHook{kind: -1} // keeps the plugin's indexes
-		}
-		h.plugin = s
-		want = append(want, h)
-		names[h.rva] = C.GoString(name)
+	var tab *C.struct_gm_hook
+	n := int(C.plugin_hooks(c, &tab))
+	var hooks []C.struct_gm_hook
+	if n > 0 {
+		hooks = unsafe.Slice(tab, n)
 	}
-	// remove hooks the plugin dropped or changed
-	for k, h := range genInstalled {
-		if h == nil || h.plugin != s {
+	ok, live := prepareHooks(name, hooks)
+	C.plugin_init(c, boolInt(ok))
+	if !ok {
+		live = nil
+	}
+	used := map[uint64]bool{}
+	for _, l := range live {
+		used[l.site.addr] = true
+		if err := goLive(l.site, l.fn); err != nil {
+			logf("plugin: %s %s: %v", name, l.name, err)
+		}
+	}
+	releaseSites(name, used)
+	if C.plugin_activate(C.int(s), c) != 0 {
+		logf("plugin: a thread stayed in the old %s, it was not told to unload", name)
+	}
+	plugins[s] = &plugin{name: name, stamp: stamp}
+	logf("plugin: loaded %s (%d bytes), %d hooks live, in %v", name, len(b), len(live), time.Since(start).Round(time.Millisecond))
+}
+
+func boolInt(b bool) C.int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+type liveHook struct {
+	name string
+	site *site
+	fn   unsafe.Pointer
+}
+
+// prepareHooks finds every entry of a plugin's table and fills in its
+// orig and addr fields. It returns whether all required entries were
+// found, and the hooks to make live.
+func prepareHooks(plugin string, hooks []C.struct_gm_hook) (bool, []liveHook) {
+	ok := true
+	var live []liveHook
+	base := uint64(exeBase())
+	for i := range hooks {
+		h := &hooks[i]
+		name := C.GoString(h.name)
+		kind := int(h.kind)
+		s := sig.Sig{Name: name, Pat: C.GoString(h.pattern), Off: int(h.off), Rel: h.rel_end > 0, End: int(h.rel_end)}
+		rva, err := resolveSig(s)
+		var st *site
+		if err == nil && kind != hookAddr {
+			st, err = prepareSite(plugin, kind, int(h.len), s, base+rva)
+		}
+		if err != nil {
+			logf("plugin: %s %s: %v", plugin, name, err)
+			if int(h.flags)&gmRequired != 0 {
+				ok = false
+			}
 			continue
 		}
-		keep := false
-		for _, w := range want {
-			keep = keep || (w.kind == h.kind && w.rva == h.rva && bytes.Equal(w.orig, h.orig))
+		a := base + rva
+		setAddr(name, a)
+		if h.addr != nil {
+			*h.addr = C.ulonglong(a)
 		}
-		if keep {
+		if st == nil {
 			continue
 		}
-		if err := writeCode(base+h.rva, h.orig); err != nil {
-			logf("plugin: remove hook %x: %v", h.rva, err)
+		if h.orig != nil {
+			*h.orig = st.original
+		}
+		if h.fn == nil {
+			logf("plugin: %s %s: no function", plugin, name)
+			continue
+		}
+		live = append(live, liveHook{name, st, h.fn})
+	}
+	return ok, live
+}
+
+// prepareSite returns the site at addr for plugin, reusing the one its
+// previous copy hooked if it is the same kind of hook.
+func prepareSite(plugin string, kind, n int, s sig.Sig, addr uint64) (*site, error) {
+	switch kind {
+	case hookDetour:
+		p, err := sig.Compile(s.Pat)
+		if err != nil {
+			return nil, err
+		}
+		if n < 5 || n > 64 || s.Off != 0 || s.Rel || !p.FixedPrefix(n) {
+			return nil, fmt.Errorf("the pattern must fix the %d detoured bytes (at least 5)", n)
+		}
+	case hookCall:
+		n = 5
+	default:
+		return nil, fmt.Errorf("unknown kind %d", kind)
+	}
+	orig, err := origBytes(addr, n)
+	if err != nil {
+		return nil, err
+	}
+	if kind == hookCall && orig[0] != 0xe8 {
+		return nil, fmt.Errorf("not a call rel32")
+	}
+	if st := sites[addr]; st != nil {
+		if st.owner != plugin {
+			return nil, fmt.Errorf("already hooked by %s", st.owner)
+		}
+		if st.kind == kind && string(st.orig) == string(orig) {
+			return st, nil
+		}
+		return nil, fmt.Errorf("already hooked differently; restart the game")
+	}
+	st := &site{owner: plugin, kind: kind, addr: addr, orig: orig}
+	if kind == hookDetour {
+		st.original = C.make_tramp(C.ulonglong(addr), (*C.uchar)(unsafe.Pointer(&orig[0])), C.int(n))
+	} else {
+		st.original = unsafe.Pointer(uintptr(addr + 5 + uint64(int64(int32(binary.LittleEndian.Uint32(orig[1:]))))))
+	}
+	if st.original == nil {
+		return nil, fmt.Errorf("cannot allocate a trampoline")
+	}
+	if st.cell = C.cell_alloc(C.ulonglong(addr)); st.cell == nil {
+		return nil, fmt.Errorf("no memory near the site")
+	}
+	C.cell_set(st.cell, st.original)
+	return st, nil
+}
+
+// goLive points the site's cell at fn, first writing the jump to the cell
+// if the site is new.
+func goLive(st *site, fn unsafe.Pointer) error {
+	if sites[st.addr] == nil {
+		rel := int64(uintptr(st.cell)) - int64(st.addr+5)
+		if rel != int64(int32(rel)) {
+			return fmt.Errorf("cell out of rel32 range")
+		}
+		repl := make([]byte, len(st.orig))
+		repl[0] = 0xe9 // jmp rel32
+		if st.kind == hookCall {
+			repl[0] = 0xe8
+		}
+		binary.LittleEndian.PutUint32(repl[1:], uint32(int32(rel)))
+		for i := 5; i < len(repl); i++ {
+			repl[i] = 0x90
+		}
+		if err := applyPatch(st.addr, st.orig, repl); err != nil {
+			return err
+		}
+		sites[st.addr] = st
+	}
+	C.cell_set(st.cell, fn)
+	return nil
+}
+
+// releaseSites restores plugin's sites that are not in keep.
+func releaseSites(plugin string, keep map[uint64]bool) {
+	for a, st := range sites {
+		if st.owner != plugin || keep[a] {
+			continue
+		}
+		C.cell_set(st.cell, st.original)
+		if err := writeCode(a, st.orig); err != nil {
+			logf("plugin: restore exe+%x: %v", a-uint64(exeBase()), err)
 			continue
 		}
 		patchMu.Lock()
-		delete(originals, base+h.rva)
+		delete(originals, a)
 		patchMu.Unlock()
-		genInstalled[k] = nil
-		logf("plugin: removed hook exe+%x", h.rva)
+		delete(sites, a)
 	}
-	for i, w := range want {
-		if w.kind < 0 {
-			continue
-		}
-		k := -1
-		for j, h := range genInstalled {
-			if h != nil && h.kind == w.kind && h.rva == w.rva {
-				k = j
-			}
-		}
-		if k >= 0 {
-			h := genInstalled[k]
-			if h.plugin != s {
-				logf("plugin: %s at exe+%x is already hooked by %s", names[w.rva], w.rva, plugins[h.plugin].name)
-				continue
-			}
-			// already installed: the plugin's index may have moved
-			var orig unsafe.Pointer
-			if h.kind == hookDetour {
-				orig = h.d.tramp
-			} else {
-				orig = unsafe.Pointer(uintptr(callTarget(base+w.rva, w.orig)))
-			}
-			C.gen_set(C.int(k), orig, C.int(s), C.int(i))
-			continue
-		}
-		for j, h := range genInstalled {
-			if h == nil {
-				k = j
-				break
-			}
-		}
-		if k < 0 {
-			logf("plugin: no free hook slot for exe+%x", w.rva)
-			continue
-		}
-		h := w
-		if err := installGenHook(k, i, &h); err != nil {
-			logf("plugin: hook %s at exe+%x: %v", names[w.rva], w.rva, err)
-			continue
-		}
-		genInstalled[k] = &h
-		logf("plugin: hooked %s at exe+%x", names[w.rva], w.rva)
-	}
-}
-
-// pluginHookSite finds a plugin hook's site and its original bytes.
-func pluginHookSite(kind int, pat string, n int) (genHook, error) {
-	if n <= 0 || n > 64 {
-		return genHook{}, fmt.Errorf("bad length %d", n)
-	}
-	p, err := sig.Compile(pat)
-	if err != nil {
-		return genHook{}, err
-	}
-	if p.Len() < n || (kind == hookDetour && !p.FixedPrefix(n)) {
-		return genHook{}, fmt.Errorf("pattern does not cover the %d hooked bytes", n)
-	}
-	rva, err := findPattern(pat)
-	if err != nil {
-		return genHook{}, err
-	}
-	orig, err := origBytes(uint64(exeBase())+rva, n)
-	if err != nil {
-		return genHook{}, err
-	}
-	return genHook{kind: kind, rva: rva, orig: orig}, nil
-}
-
-// callTarget decodes the target of the "call rel32" bytes b at addr.
-func callTarget(addr uint64, b []byte) uint64 {
-	return addr + 5 + uint64(int64(int32(binary.LittleEndian.Uint32(b[1:5]))))
-}
-
-func installGenHook(k, index int, h *genHook) error {
-	addr := uint64(exeBase()) + h.rva
-	entry := C.gen_entry(C.int(k))
-	switch h.kind {
-	case hookCall:
-		if len(h.orig) != 5 || h.orig[0] != 0xe8 {
-			return fmt.Errorf("not a call rel32")
-		}
-		thunk := C.alloc_near(C.ulonglong(addr))
-		if thunk == nil {
-			return fmt.Errorf("no memory near the call")
-		}
-		// jmp [rip+0]; dq entry
-		t := unsafe.Slice((*byte)(thunk), 14)
-		copy(t, []byte{0xff, 0x25, 0, 0, 0, 0})
-		binary.LittleEndian.PutUint64(t[6:], uint64(uintptr(entry)))
-		rel := int64(uintptr(thunk)) - int64(addr+5)
-		if rel != int64(int32(rel)) {
-			return fmt.Errorf("thunk out of rel32 range")
-		}
-		repl := []byte{0xe8, 0, 0, 0, 0}
-		binary.LittleEndian.PutUint32(repl[1:], uint32(int32(rel)))
-		C.gen_set(C.int(k), unsafe.Pointer(uintptr(callTarget(addr, h.orig))), C.int(h.plugin), C.int(index))
-		return applyPatch(addr, h.orig, repl)
-	case hookDetour:
-		h.d = &detour{name: fmt.Sprintf("exe+%x", h.rva), n: len(h.orig), addr: addr, orig: h.orig}
-		if err := h.d.prepare(); err != nil {
-			return err
-		}
-		C.gen_set(C.int(k), h.d.tramp, C.int(h.plugin), C.int(index))
-		return h.d.install(entry)
-	}
-	return fmt.Errorf("unknown hook kind %d", h.kind)
 }

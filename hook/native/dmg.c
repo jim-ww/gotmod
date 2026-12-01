@@ -140,13 +140,12 @@ static void load_ini(void) {
 	     cfg.enabled, cfg.size, cfg.duration, cfg.merge, cfg.rise, cfg.height, cfg.show_taken, cfg.max_dist);
 }
 
-// Game addresses.
-static DWORD64 cam_global; // pointer to the camera entity
+// Game addresses, filled in by the host (see hooks).
+static unsigned long long cam_global; // pointer to the camera entity
 
-EXPORT void gm_init(unsigned long long (*addr)(const char *)) {
-	cam_global = addr("camGlobal");
-	if (!cam_global)
-		plog("no camGlobal: numbers are not drawn");
+EXPORT void gm_init(int ok) {
+	if (!ok)
+		plog("game code not found: no damage numbers");
 	load_ini();
 }
 
@@ -206,29 +205,34 @@ static void add_hit(DWORD64 ent, float amount, int kill, int taken) {
 	ReleaseSRWLockExclusive(&nums_lock);
 }
 
-// Hooks installed by the host (plugin.h).
-static const struct gm_hook hooks[] = {
-	{GM_HOOK_DETOUR, "40 55 53 56 57 41 55 41 56 48 8d 6c 24 a8 48 81 ec 58 01 00 00", 14, "hit"},
-};
-
-EXPORT int gm_hooks(const struct gm_hook **out) {
-	*out = hooks;
-	return sizeof hooks / sizeof hooks[0];
-}
-
 typedef unsigned long long (*fn4)(unsigned long long, unsigned long long, unsigned long long, unsigned long long);
+static fn4 hit_orig;
 
-EXPORT unsigned long long gm_hook(int i, unsigned long long a, unsigned long long b, unsigned long long c,
-				  unsigned long long d, void *orig) {
+// hit is the game's hit function, hit(entity, hit info).
+static unsigned long long hit(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d) {
 	float before = 0, after = 0;
-	int have = i == 0 && safe_read(a + HP_OFF, &before, 4);
-	unsigned long long r = ((fn4)orig)(a, b, c, d);
+	int have = safe_read(a + HP_OFF, &before, 4);
+	unsigned long long r = hit_orig(a, b, c, d);
 	if (have && safe_read(a + HP_OFF, &after, 4) && after < before && cfg.enabled) {
 		int taken = a == player();
 		if (!taken || cfg.show_taken)
 			add_hit(a, before - after, after <= 0, taken);
 	}
 	return r;
+}
+
+// Hooks and addresses for the host (plugin.h); RVAs in 1053.8.1212.1408.
+static const struct gm_hook hooks[] = {
+    // a character takes a hit: (entity, hit info), exe+694440
+    {"hit", "40 55 53 56 57 41 55 41 56 48 8d 6c 24 a8 48 81 ec 58 01 00 00", GM_HOOK_DETOUR, 5, 0, 0, GM_REQUIRED, hit,
+     (void **)&hit_orig, NULL},
+    // pointer to the camera entity, exe+1edbe48
+    {"camGlobal", "48 8b 1d ?? ?? ?? ?? 88 15 ?? ?? ?? ?? 48 85 db", GM_ADDR, 0, 3, 7, GM_REQUIRED, NULL, NULL, &cam_global},
+};
+
+EXPORT int gm_hooks(const struct gm_hook **out) {
+	*out = hooks;
+	return sizeof hooks / sizeof hooks[0];
 }
 
 // Drawing.

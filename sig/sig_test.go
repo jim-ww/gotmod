@@ -1,6 +1,10 @@
 package sig
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestResolve(t *testing.T) {
 	// mov rax,[rip+0x10]; ret; ... call rel32 -0x10
@@ -35,13 +39,30 @@ func TestCompile(t *testing.T) {
 	}
 }
 
-// TestGame checks the table against the installed game, if there is one.
+// TestGame checks the patterns of the built plugins against the installed
+// game, if there are both.
 func TestGame(t *testing.T) {
 	c, err := FromFile("../../GhostOfTsushima.exe")
 	if err != nil {
 		t.Skip(err)
 	}
-	if _, err := c.ResolveAll(Game); err != nil {
-		t.Error(err)
+	dlls, _ := filepath.Glob("../build/gotmod-*.dll")
+	if len(dlls) == 0 {
+		t.Skip("no plugins in ../build")
+	}
+	for _, dll := range dlls {
+		b, err := os.ReadFile(dll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pats := PatternsIn(b)
+		if len(pats) == 0 {
+			t.Errorf("%s: no patterns", dll)
+		}
+		for _, p := range pats {
+			if _, err := c.Resolve(Sig{Name: p, Pat: p}); err != nil {
+				t.Errorf("%s: %v", dll, err)
+			}
+		}
 	}
 }

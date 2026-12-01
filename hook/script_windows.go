@@ -104,26 +104,9 @@ var scriptExports = interp.Exports{
 		"ReadF32": reflect.ValueOf(scriptReadF32),
 		"Write":   reflect.ValueOf(writeData),
 		"ExeBase": reflect.ValueOf(func() uint64 { return uint64(exeBase()) }),
-		// Addr(name) is the address of a sig.Game entry, 0 if not found.
+		// Addr(name) is the address a plugin found under name (its gm_hook entry), 0 if none.
 		"Addr":  reflect.ValueOf(scriptAddr),
 		"Sleep": reflect.ValueOf(func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }),
-		// FirstPerson(on) installs/removes the camera detour;
-		// FirstPersonConfig(bonesOff, boneIdx, fwdCm, upCm) tunes it live.
-		"FirstPerson":       reflect.ValueOf(firstPerson),
-		"FirstPersonConfig": reflect.ValueOf(firstPersonConfig),
-		// FirstPersonBody(on, idleMaxDeg, moveMaxDeg, turnDegPerSec): body yaw follows camera.
-		"FirstPersonBody": reflect.ValueOf(firstPersonBody),
-		// FirstPersonView(fovHorizontalDeg, nearClipCm, aimFovDeg), 0 = game value.
-		"FirstPersonView": reflect.ValueOf(firstPersonView),
-		// FirstPersonPitch(downDeg, upDeg, driverAngleOff, sign); FirstPersonDriver() = camera driver.
-		"FirstPersonPitch":  reflect.ValueOf(firstPersonPitch),
-		"FirstPersonDriver": reflect.ValueOf(firstPersonDriver),
-		// FirstPersonChest(boneIdx, axisRow, pitchDownSideDeg, sideRefDeg).
-		"FirstPersonChest": reflect.ValueOf(firstPersonChest),
-		// FirstPersonEye(x, y, z, blend): camera fixed in the head bone's frame.
-		"FirstPersonEye": reflect.ValueOf(firstPersonEye),
-		// FirstPersonHide(first, last): collapse bones first..last (the head), -1 = off.
-		"FirstPersonHide": reflect.ValueOf(firstPersonHide),
 		// OnKey(virtualKeyCode, fn) runs fn on key press until the next F10.
 		"OnKey":   reflect.ValueOf(onKey),
 		"GameDir": reflect.ValueOf(gameDir),
