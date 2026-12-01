@@ -8,8 +8,11 @@ game's own animations and cameras.
 INSTALL
 1. Open the game folder: in Steam, right-click the game > Manage >
    Browse local files. It contains GhostOfTsushima.exe.
-2. Copy these four files into it:
-     version.dll  gotmod-fp.dll  gotmod-probe.go  gotmod-fp.ini
+2. Copy these three files into it:
+     version.dll  gotmod-fp.dll  gotmod-fp.ini
+   Updating from an older version: also delete gotmod-probe.go there.
+   With other gotmod mods, keep the newest version.dll and update the
+   mods that came with an older one.
 3. Linux / Steam Deck only: in Steam, right-click the game > Properties >
    Launch Options, and enter:
      WINEDLLOVERRIDES="version=n,b" %command%
@@ -20,16 +23,16 @@ KEYS
   PgUp / PgDn      field of view +5 / -5
   Insert / Delete  near clip +2 / -2
   Home             calibrate the eye point (stand still, look ahead)
-  F10              reload the mod and its settings
+  F10              load a replaced gotmod-fp.dll without restarting
 
 SETTINGS
-gotmod-fp.ini in the game folder. Each line explains itself. The keys above
-save their changes there, except F6: the game always starts in first person
-unless "enabled = 0" is set. After editing by hand, press F10.
+gotmod-fp.ini in the game folder. Each line explains itself. Changes apply
+within a second of saving. The keys above save their changes there, except
+F6: the game always starts in first person unless "enabled = 0" is set.
 
 UNINSTALL
-Delete the four files from the game folder, and the launch option if you
-set it. gotmod-hook.log can be deleted too.
+Delete the three files from the game folder (keep version.dll if another
+gotmod mod uses it), and the launch option if you set it. gotmod-hook.log can be deleted too.
 
 PROBLEMS
 - Nothing happens: check gotmod-hook.log in the game folder. On Linux,
