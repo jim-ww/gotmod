@@ -51,7 +51,7 @@ static float fwd_off = 10;    // cm along camera forward
 static float up_off = 4;      // cm world up
 // extra eye offset while aiming (cm in the camera frame), so the bow and
 // arm of the game's aim pose do not cover the crosshair; blended in by aim
-static float aim_right = 25, aim_up, aim_fwd;
+static float aim_right = -12, aim_up, aim_fwd;
 static volatile float aim; // 0 = not aiming, 1 = aiming (from the FOV zoom)
 static float game_fov = 60.88f; // the game's normal vertical FOV, degrees; 0 = learn it
 
