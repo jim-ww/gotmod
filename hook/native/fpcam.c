@@ -53,6 +53,7 @@ static float up_off = 4;      // cm world up
 // arm of the game's aim pose do not cover the crosshair; blended in by aim
 static float aim_right = 25, aim_up, aim_fwd;
 static volatile float aim; // 0 = not aiming, 1 = aiming (from the FOV zoom)
+static float game_fov = 60.88f; // the game's normal vertical FOV, degrees; 0 = learn it
 
 // Shared with the body hook, refreshed once per frame by the camera path.
 static char *volatile player;    // followed character
@@ -404,6 +405,8 @@ static void load_ini(void) {
 			aim_up = (float)v;
 		else if (!strcmp(key, "aim_forward"))
 			aim_fwd = (float)v;
+		else if (!strcmp(key, "game_fov"))
+			game_fov = (float)v;
 		else if (!strcmp(key, "hide_extra_bones")) {
 			int n = 0;
 			for (char *p = strtok(val, ", \t\r"); p && n < 32; p = strtok(NULL, ", \t\r"))
@@ -412,9 +415,9 @@ static void load_ini(void) {
 		}
 	}
 	fclose(f);
-	plog("settings: sink_bone %d neck_bone %d hide_radius %.0f hide_below %.0f yaw_max %.0f yaw_angle_off %d sign %.0f, %d extra bones, aim offset %.0f %.0f %.0f",
+	plog("settings: sink_bone %d neck_bone %d hide_radius %.0f hide_below %.0f yaw_max %.0f yaw_angle_off %d sign %.0f, %d extra bones, aim offset %.0f %.0f %.0f, game_fov %.2f",
 	     sink_bone, neck_bone, hide_radius, hide_below, yaw_max * 57.29578f, yaw_angle_off, yaw_angle_sign, hide_extra_n,
-	     aim_right, aim_up, aim_fwd);
+	     aim_right, aim_up, aim_fwd, game_fov);
 }
 
 void fp_set_transform(char *ent, const float *m, char *rdi, DWORD64 ret) {
@@ -690,12 +693,22 @@ static float fov_tan(float vfov, float aspect, float ref) {
 void fp_set_fov(char *cam, float vfov) {
 	if (is_fp_camera(cam)) {
 		float aspect = *(float *)(cam + 0x67c);
-		float ref = learn_fov_ref(vfov * 180 / 3.14159265f);
-		// aiming narrows the FOV to about 0.73 of normal (tan ratio),
-		// walking to about 0.95: count as aiming early in the zoom
+		// learning it is fooled by stances held for a while (a throwable
+		// drawn: 50 degrees, walking backwards: 64), so it is a setting
+		float ref = game_fov > 0 ? game_fov : learn_fov_ref(vfov * 180 / 3.14159265f);
+		// aiming a bow narrows the FOV to about 0.73 of normal (tan ratio);
+		// a drawn throwable or blowgun holds 0.80, walking about 0.95.
+		// aim eases towards its target in about 0.1 s.
 		if (ref > 0) {
 			float k = tanf(vfov / 2) / tanf(ref * 3.14159265f / 360);
-			aim = clampf((0.92f - k) / 0.06f, 0, 1);
+			float target = clampf((0.79f - k) / 0.03f, 0, 1);
+			static LARGE_INTEGER last;
+			LARGE_INTEGER now, freq;
+			QueryPerformanceCounter(&now);
+			QueryPerformanceFrequency(&freq);
+			float dt = (float)((double)(now.QuadPart - last.QuadPart) / (double)freq.QuadPart);
+			last = now;
+			aim = dt > 0 && dt < 0.25f ? aim + (target - aim) * (1 - expf(-dt / 0.04f)) : target;
 		}
 		if (fov_h > 0 && aspect > 0.1f) {
 			float t = fov_tan(vfov, aspect, ref);
