@@ -2,8 +2,11 @@
 // (version.dll) loads it, installs the hooks it lists, and on F10 loads a
 // changed file again: the new copy takes over the hooks and the old copy
 // stays mapped (never unloaded), so game threads still inside it finish
-// safely. Exports, all optional:
+// safely. Exports, all optional except gm_api:
 //
+//	const int gm_api = GM_API
+//	    the API version the plugin was built for; the host loads only
+//	    plugins of its own version
 //	int gm_hooks(const struct gm_hook **out)
 //	    the plugin's hooks and addresses; returns their count
 //	void gm_init(int ok)
@@ -20,6 +23,9 @@
 //	    not free what they use.
 #ifndef GM_PLUGIN_H
 #define GM_PLUGIN_H
+
+// GM_API changes whenever host and plugins stop fitting together.
+#define GM_API 2
 
 enum {
 	// Replace a function's first len bytes (whole instructions, none

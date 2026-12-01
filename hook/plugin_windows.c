@@ -29,13 +29,20 @@ static int ncopy;
 static struct copy *volatile live[NPLUG];
 static volatile LONG inflight[NPLUG];
 
-// plugin_open loads a plugin file. Returns its copy index, or -1.
+// plugin_open loads a plugin file. Returns its copy index, -1 if it cannot
+// be loaded, or -2 - its API version if that is not GM_API.
 int plugin_open(const wchar_t *path) {
 	if (ncopy >= NCOPY)
 		return -1;
 	HMODULE m = LoadLibraryW(path);
 	if (!m)
 		return -1;
+	const int *api = (const int *)(void *)GetProcAddress(m, "gm_api");
+	if (!api || *api != GM_API) {
+		int v = api ? *api : 0;
+		FreeLibrary(m); // nothing of it has run but DllMain
+		return -2 - v;
+	}
 	struct copy *c = &copies[ncopy];
 	c->mod = m;
 	*(FARPROC *)&c->hooks = GetProcAddress(m, "gm_hooks");

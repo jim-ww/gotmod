@@ -16,6 +16,7 @@
 
 // Only the plugin API is exported.
 #define EXPORT __declspec(dllexport)
+EXPORT const int gm_api = GM_API;
 
 // plog appends a line to gotmod-hook.log next to the game exe.
 static void plog(const char *format, ...) {

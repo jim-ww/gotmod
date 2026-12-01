@@ -24,6 +24,7 @@
 
 // Only the plugin API is exported (initguid.h would export every GUID).
 #define EXPORT __declspec(dllexport)
+EXPORT const int gm_api = GM_API;
 
 // Game offsets.
 #define HP_OFF 0x1974

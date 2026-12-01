@@ -132,7 +132,11 @@ func loadPlugin(s int, src string) {
 	start := time.Now()
 	c := C.plugin_open((*C.wchar_t)(unsafe.Pointer(path)))
 	if c < 0 {
-		logf("plugin: load %s failed", name)
+		if c == -1 {
+			logf("plugin: load %s failed", name)
+		} else {
+			logf("plugin: %s needs gotmod API %d, this version.dll has %d: update the older of the two", name, -2-c, C.GM_API)
+		}
 		os.Remove(dst)
 		return
 	}
